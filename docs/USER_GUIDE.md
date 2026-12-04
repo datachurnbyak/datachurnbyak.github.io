@@ -107,7 +107,7 @@ Changes to `_config.yml` are the exception: stop the server and start it again t
 | Post drafts (local only) | `_drafts/<name>.md` |
 | R Markdown sources of knitted posts | `_rmd/<slug>.Rmd` (data cache `_rmd/data/`, not committed) |
 | Blog topic ideas | `docs/blog-topics.md` |
-| Package download trends (topic research, not on the site) | `_research/download-trends/` (see its README; data in `data/`, not committed) |
+| Research for posts (download trends, future studies) | `~/blog-research/`, outside this repo (see its README) |
 | Resources page (footer link) | `tabs/links.md` (front matter `page_data:`) |
 | Side menu items and order | `_data/conf/main.yml` → `side_and_top_nav_buttons` |
 | Menu labels, page titles, small texts | `_data/lang/en.yml` |

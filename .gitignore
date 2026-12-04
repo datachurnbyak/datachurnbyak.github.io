@@ -26,6 +26,3 @@ _drafts/
 _rmd/data/
 _rmd/*_cache/
 _rmd/*_files/
-
-# download-trend research data: rerun the scripts in _research/download-trends/ to refresh
-_research/*/data/

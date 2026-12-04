@@ -123,12 +123,13 @@ Drafts so far (sources in `_rmd/`, knitted drafts in `_drafts/`, figures in `ass
 topic 1 `concatenated-pca-multiomics` (test, real-data section still to do) and topic 2
 `missing-values-proteomics-imputation` (complete draft, uses the public CPTAC study 6 spike-in data).
 
-## 11. Package download trends (topic research)
+## 11. Research for posts lives outside this repo
 
-`_research/download-trends/` holds two scripts that pull the monthly download history of 15 omics packages from
-Bioconductor (distinct IPs), CRAN, PyPI and conda, to see which tools are growing when picking blog topics. The
-folder is not published (Jekyll skips `_` folders); its downloaded `data/` is git-ignored. Sources and caveats (bot
-spikes, pipeline traffic on bioconda) are in the folder's README.
+Research materials for choosing and backing up posts are kept in `~/blog-research/`, a separate local git repository,
+so nothing there can be published by accident. The first study, `download-trends/`, pulls the monthly download history
+of 15 omics packages from Bioconductor (distinct IPs), CRAN, PyPI and conda. It was briefly in this repo as
+`_research/download-trends/` (commit `d02a330`) and has been moved out. The topic backlog stays here in
+`docs/blog-topics.md`, because the ak-blog-writer skill reads it.
 
 ## Not changed (still to do, needs your input)
 
