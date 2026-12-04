@@ -1,0 +1,177 @@
+---
+lng_pair: id_concatenated_pca_multiomics
+title: "Concatenated PCA on multi-omics data is mostly PCA on your biggest dataset"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["multi-omics", "PCA", "data integration", "r"]
+img: ":concatenated-pca-multiomics/block-contrib-1.png"
+date: 2026-12-04 09:00:00 -0600
+meta_modify_date: 2026-12-04 09:00:00 -0600
+meta_description: "Why pasting RNA, protein and metabolite matrices side by side lets the largest block decide your PCA, and how block scaling fixes it."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+```
+
+### Introduction
+
+<!-- outline-start -->When we have transcriptomics, proteomics and metabolomics on the same samples, the quickest way to "integrate" them is to paste the three matrices side by side and run PCA. The trouble is that PCA maximises total variance, so the block with the most features decides what the components look like, and a signal that lives mainly in a small block can disappear.<!-- outline-end --> In this post we simulate three omics blocks where we know which hidden factor drives which block, run concatenated PCA, and see which factor it finds. Then we fix it with block scaling, the idea behind Multiple Factor Analysis (MFA).
+
+> If the metabolites carry the clearest biology but there are 100 times more genes, whose story does PC1 tell?
+
+### Background
+
+For one block $$X$$ with $$n$$ samples (rows) and $$p$$ centred features (columns), PCA finds the direction $$v$$ that maximises the variance of the scores $$Xv$$:
+
+$$
+\lambda_1 = \max_{\|v\|=1} \frac{1}{n-1} v^T X^T X v
+$$
+
+When we concatenate $$K$$ blocks, $$X = [X_1 \mid X_2 \mid \dots \mid X_K]$$, the total variance is the sum of the block variances, $$\mathrm{tr}(X^TX) = \sum_k \mathrm{tr}(X_k^TX_k)$$.
+
+#### Intuitive explanation of block dominance
+
+Each standardised feature brings one unit of variance. A block with 2,000 genes brings 2,000 units and a block with 20 metabolites brings 20. PCA spends its first component where most of the variance is, so the gene block wins unless the metabolite signal is enormous. MFA divides every block by its own first singular value, $$X_k / d_{k,1}$$, so that the strongest direction in every block has the same weight (1) before they are combined.
+
+### Simulating data where we know the answer
+
+Three blocks on the same 60 samples. Factor A (say, a treatment effect) drives a few features in every block but is strongest in the small metabolite block. Factor B (say, a technical or tissue effect) drives many genes and nothing else.
+
+{% capture text-capture %}
+```{r simulate}
+set.seed(2026)
+n <- 60
+A <- rep(c(-1, 1), each = n / 2)  # factor A: two groups
+B <- rnorm(n)                     # factor B: continuous
+
+make_block <- function(p, n_A, w_A, n_B, w_B) {
+  X <- matrix(rnorm(n * p), n, p)
+  if (n_A > 0) X[, 1:n_A] <- X[, 1:n_A] + w_A * A
+  if (n_B > 0) X[, n_A + 1:n_B] <- X[, n_A + 1:n_B] + w_B * B
+  X
+}
+rna  <- make_block(p = 2000, n_A = 40, w_A = 0.6, n_B = 400, w_B = 1.0)
+prot <- make_block(p = 200,  n_A = 20, w_A = 0.8, n_B = 0,   w_B = 0)
+met  <- make_block(p = 20,   n_A = 15, w_A = 1.5, n_B = 0,   w_B = 0)
+blocks <- list(rna = rna, protein = prot, metabolite = met)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-simulate" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r simulate-look}
+sapply(blocks, dim)
+```
+
+Lets standardise each feature, as we would with real data, and paste the blocks together.
+
+```{r concat}
+blocks <- lapply(blocks, scale)
+X <- do.call(cbind, blocks)
+block_id <- rep(names(blocks), sapply(blocks, ncol))
+dim(X)
+```
+
+### Concatenated PCA on the simulated blocks
+
+```{r naive}
+pca <- prcomp(X, center = FALSE)
+pve <- 100 * pca$sdev^2 / sum(pca$sdev^2)
+round(pve[1:4], 2)
+```
+
+Which hidden factor does each component follow? We know the truth, so we can just correlate the scores with A and B.
+
+```{r naive-cor}
+round(cor(pca$x[, 1:3], cbind(A, B)), 2)
+```
+
+PC1 tracks factor B (correlation `r sprintf("%.2f", abs(cor(pca$x[, 1], B)))`), the gene-only effect. Factor A, which is the clearest signal in the metabolites, has a correlation of only `r round(abs(cor(pca$x[, 1], A)), 2)` with PC1.
+
+How much of PC1 comes from each block? The squared loadings of PC1 sum to 1, so we can add them up by block.
+
+```{r block-contrib-table}
+contrib_naive <- tapply(pca$rotation[, 1]^2, block_id, sum)
+round(100 * contrib_naive[names(blocks)], 2)
+```
+
+### Why it happens: total variance per block
+
+The variance PCA can work with is the sum of the column variances. After standardising, that is just the number of features.
+
+```{r block-variance}
+total_var <- sapply(blocks, function(b) sum(apply(b, 2, var)))
+total_var
+round(100 * total_var / sum(total_var), 2)
+```
+
+The metabolite block holds `r round(100 * total_var["metabolite"] / sum(total_var), 1)`% of the total variance, so whatever it says, it can barely move PC1.
+
+### A better approach: block scaling (MFA)
+
+#### Steps:
+
+##### 1. Find the first singular value of each block
+
+```{r first-sv}
+d1 <- sapply(blocks, function(b) svd(b, nu = 0, nv = 0)$d[1])
+round(d1, 2)
+```
+
+##### 2. Divide each block by its first singular value and concatenate
+
+```{r mfa-scale}
+X_mfa <- do.call(cbind, Map(function(b, d) b / d, blocks, d1))
+# by hand: the largest singular value of every scaled block is now 1
+sapply(Map(function(b, d) b / d, blocks, d1), function(b) round(svd(b)$d[1], 6))
+```
+
+##### 3. Run PCA on the scaled matrix
+
+```{r mfa-pca}
+pca_mfa <- prcomp(X_mfa, center = FALSE)
+round(cor(pca_mfa$x[, 1:3], cbind(A, B)), 2)
+contrib_mfa <- tapply(pca_mfa$rotation[, 1]^2, block_id, sum)
+round(100 * contrib_mfa[names(blocks)], 2)
+```
+
+After scaling, factor A is shared by all three blocks, so it wins PC1: correlation `r round(abs(cor(pca_mfa$x[, 1], A)), 2)` with A.
+
+```{r block-contrib, echo=FALSE, fig.cap="fig 1: share of PC1 from each block, before and after block scaling", fig.height=3.5}
+df <- data.frame(
+  block = factor(rep(names(blocks), 2), levels = names(blocks)),
+  method = factor(rep(c("concatenated", "block-scaled (MFA)"), each = 3), levels = c("concatenated", "block-scaled (MFA)")),
+  pct = 100 * c(contrib_naive[names(blocks)], contrib_mfa[names(blocks)])
+)
+ggplot(df, aes(block, pct, fill = method)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c("#E69F00", "#0072B2")) +
+  labs(x = NULL, y = "% of PC1 loading", fill = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+### Does it hold on real data?
+
+TODO: repeat with `breast.TCGA` (mixOmics: mRNA, miRNA, protein) and compare PC1 block contributions and separation of the subtypes. Needs mixOmics (not installed yet).
+
+### Conclusion
+
+Concatenated PCA weights every block by its number of features, so a signal that lives in a small block is easily lost behind a large block's own structure. Dividing each block by its first singular value gives every block an equal say, and here it turned PC1 from the gene-only factor to the factor shared across all layers.
+
+| Approach | Weight of a block | Use when |
+|---|---|---|
+| Concatenated PCA | proportional to its total variance (number of features) | one block, or blocks of similar size |
+| Block scaling by $$1/\sqrt{p_k}$$ | equal total variance per block | quick fix, blocks with diffuse signal |
+| MFA ($$1/d_{k,1}$$) | equal first-component variance per block | the default for multi-block PCA |
+
+### References:
+
+- Abdi H, Williams LJ, Valentin D. 2013. Multiple factor analysis: principal component analysis for multitable and multiblock data sets. WIREs Computational Statistics. <https://doi.org/10.1002/wics.1246>
+
+{% capture text-capture %}
+```{r session-info}
+sessionInfo()
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-session" button-text="R session info" toggle-text=text-capture footer="" %}

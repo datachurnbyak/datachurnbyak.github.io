@@ -4,8 +4,8 @@ This file records everything changed from the original repo while turning the "o
 portfolio. **Baseline:** `master` at commit `63ba353` ("PCA post", 2022-08-17), the version live at
 <https://datachurnbyak.github.io> when this work started.
 
-**Where the work is:** branch `portfolio-homepage` in `~/project_datachurnbyak`. The first round is commit `13bd6ca`;
-everything after it is listed below and needs committing. Nothing has been pushed, so the live site is unchanged until
+**Where the work is:** branch `portfolio-homepage` in `~/project_datachurnbyak`. All the work listed below is
+committed on that branch (`git log master..portfolio-homepage`). Nothing has been pushed, so the live site is unchanged until
 the branch is merged into `master` and pushed (see [USER_GUIDE.md](USER_GUIDE.md)).
 
 To see every change yourself: `git diff master --stat` (or `git diff master -- <file>` for one file).
@@ -109,6 +109,26 @@ only on request. Files: `SKILL.md` (instructions), `scripts/note2post.py` (the m
 scan), `category_map.json` (library category → blog category). How to use it: [USER_GUIDE.md](USER_GUIDE.md).
 
 A test draft made with it is waiting in `_drafts/token-efficient-multi-agent-orchestration.md` (local only).
+
+## 10. Writing new posts from a topic (ak-blog-writer)
+
+A second skill in `.claude/skills/ak-blog-writer/` writes new posts in the style of the published ones: simulate
+data with a known answer, show the common method fail, explain why, fix it, check on public data. Posts are written
+as R Markdown in `_rmd/<slug>.Rmd` and knitted by `scripts/knit_post.R` into `_drafts/<slug>.md`, with figures in
+`assets/img/posts/<slug>/`, so every output in a post is real. `references/style-guide.md` describes the house
+style; `assets/post-template.Rmd` is the starting skeleton. `docs/blog-topics.md` holds 10 multi-omics topic ideas.
+`.gitignore` now skips `_rmd/data/` (downloaded data) and knit caches.
+
+Drafts so far (sources in `_rmd/`, knitted drafts in `_drafts/`, figures in `assets/img/posts/<slug>/`):
+topic 1 `concatenated-pca-multiomics` (test, real-data section still to do) and topic 2
+`missing-values-proteomics-imputation` (complete draft, uses the public CPTAC study 6 spike-in data).
+
+## 11. Package download trends (topic research)
+
+`_research/download-trends/` holds two scripts that pull the monthly download history of 15 omics packages from
+Bioconductor (distinct IPs), CRAN, PyPI and conda, to see which tools are growing when picking blog topics. The
+folder is not published (Jekyll skips `_` folders); its downloaded `data/` is git-ignored. Sources and caveats (bot
+spikes, pipeline traffic on bioconda) are in the folder's README.
 
 ## Not changed (still to do, needs your input)
 

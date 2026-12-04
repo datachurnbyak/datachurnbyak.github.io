@@ -21,3 +21,11 @@ _site_drafts/
 
 # local post drafts (ak-blog skill); published posts live in _posts/
 _drafts/
+
+# R Markdown sources: downloaded data and knit caches stay local
+_rmd/data/
+_rmd/*_cache/
+_rmd/*_files/
+
+# download-trend research data: rerun the scripts in _research/download-trends/ to refresh
+_research/*/data/

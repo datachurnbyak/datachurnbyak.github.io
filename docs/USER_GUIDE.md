@@ -105,6 +105,9 @@ Changes to `_config.yml` are the exception: stop the server and start it again t
 | Each project | `_projects/<name>.md` → page at `/projects/<name>/` |
 | Blog posts | `_posts/YYYY-MM-DD-<name>.md` → page at `/posts/YYYY-MM-DD-<name>` |
 | Post drafts (local only) | `_drafts/<name>.md` |
+| R Markdown sources of knitted posts | `_rmd/<slug>.Rmd` (data cache `_rmd/data/`, not committed) |
+| Blog topic ideas | `docs/blog-topics.md` |
+| Package download trends (topic research, not on the site) | `_research/download-trends/` (see its README; data in `data/`, not committed) |
 | Resources page (footer link) | `tabs/links.md` (front matter `page_data:`) |
 | Side menu items and order | `_data/conf/main.yml` → `side_and_top_nav_buttons` |
 | Menu labels, page titles, small texts | `_data/lang/en.yml` |
@@ -149,7 +152,26 @@ python3 .claude/skills/ak-blog/scripts/note2post.py publish _drafts/<name>.md   
 
 Which library category becomes which blog category is set in `.claude/skills/ak-blog/category_map.json`.
 
-### 4.2 By hand
+### 4.2 A new post from a topic, with real R output (ak-blog-writer)
+
+For a new tutorial-style post (for example one from `docs/blog-topics.md`), say:
+
+> write the post on topic 2 from blog-topics
+
+The **ak-blog-writer** skill shows you an outline first (simulation, by-hand check, public dataset, packages), asks
+before installing any package, then writes `_rmd/<slug>.Rmd` from the template and knits it. Knit it yourself any
+time with:
+
+```bash
+Rscript .claude/skills/ak-blog-writer/scripts/knit_post.R _rmd/<slug>.Rmd
+```
+
+That writes `_drafts/<slug>.md` and the figures in `assets/img/posts/<slug>/`, and prints word, chunk and figure
+counts. Every output block and every number in the text comes from that run, so edit the `.Rmd`, never the `.md`.
+Preview and publish as in 4.1; commit the `.Rmd` with the post. Downloaded data goes in `_rmd/data/`, which git
+ignores. The style rules the skill follows are in `.claude/skills/ak-blog-writer/references/style-guide.md`.
+
+### 4.3 By hand
 
 Create `_posts/2026-12-10-my-post-name.md` (date + short name, lowercase, hyphens; this becomes the URL):
 
