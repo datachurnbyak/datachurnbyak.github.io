@@ -135,3 +135,37 @@
     margin-right: unset;
   }
 }
+
+/* project cards link to their own page (_projects/ collection) */
+.project-container .project-header > h1 > a {
+  color: inherit;
+}
+.project-container .project-more {
+  display: inline-block;
+  font-weight: 400;
+  font-size: 1.5rem;
+  margin: 8px 0 12px 0;
+}
+.project-status {
+  display: inline-block;
+  font-size: 1.2rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: 0.75;
+}
+
+/* single project page */
+.project-page-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 1.3rem;
+  margin-top: 6px;
+}
+.project-page-excerpt {
+  font-size: 1.6rem;
+  line-height: 2.4rem;
+  margin: 12px 0 0 0;
+}

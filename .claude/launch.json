@@ -4,8 +4,20 @@
     {
       "name": "jekyll",
       "runtimeExecutable": "/bin/zsh",
-      "runtimeArgs": ["-c", "export PATH=\"$HOME/.gem/ruby/2.6.0/bin:$PATH\"; bundle _2.3.15_ exec jekyll serve --port 4000 --skip-initial-build"],
+      "runtimeArgs": [
+        "-c",
+        "export PATH=\"$HOME/.gem/ruby/2.6.0/bin:$PATH\"; bundle _2.3.15_ exec jekyll serve --port 4000 --skip-initial-build"
+      ],
       "port": 4000
+    },
+    {
+      "name": "jekyll-drafts",
+      "runtimeExecutable": "/bin/zsh",
+      "runtimeArgs": [
+        "-c",
+        "export PATH=\"$HOME/.gem/ruby/2.6.0/bin:$PATH\"; bundle _2.3.15_ exec jekyll serve --drafts --port 4001 --destination _site_drafts"
+      ],
+      "port": 4001
     }
   ]
 }

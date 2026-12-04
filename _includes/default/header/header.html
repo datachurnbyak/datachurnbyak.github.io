@@ -9,7 +9,11 @@
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 {% assign page_title = page.title | default: site.data.lang[lng][page.layout].title -%}
 {%- include util/auto-content-post-title-rename.liquid title = page_title -%}
-<title>{{ site.data.owner.brand }} - {{ page_title }}</title>
+{%- if page.layout == 'home' -%}
+<title>{{ site.data.owner.brand }} | {{ page_title }}</title>
+{%- else -%}
+<title>{{ page_title }} | {{ site.data.owner.brand }}</title>
+{%- endif %}
 
 {%- if site.data.conf.main.google_font_load_in_head -%}
   {%- include default/header/google-font-load.html %}

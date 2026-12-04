@@ -101,7 +101,7 @@ post:
 
 # for post-list layout
 post-list:
-  title: Blog
+  title: Data churn blog
   button_name: Blog
   upside_down_tabs:
     tab:
@@ -149,7 +149,7 @@ about:
 
 # for links layout
 links:
-  title: Links
+  title: Resources
   button_name: Links
   link_text: Web site
   info_text: Info

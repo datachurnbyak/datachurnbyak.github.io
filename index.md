@@ -3,7 +3,7 @@ layout: home
 # multilingual page pair id, this must pair with translations of this page. (This name must be unique)
 lng_pair: id_home
 
-title: "Amrit Koirala"
+title: "Bioinformatician"
 meta_description: "Amrit Koirala, bioinformatician at Baylor College of Medicine: omics data analysis, statistics, R and Python. Projects, results and blog."
 
 ###########################################################
@@ -40,7 +40,7 @@ focus_areas:
   - "Python"
   - "Bash"
 
-# projects with `featured: true` in _data/content/projects/en.yml are shown on the homepage
+# projects with `featured: true` in their file under _projects/ are shown on the homepage
 featured_title: "Featured projects"
 featured_more: "All projects →"
 ---

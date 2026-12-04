@@ -62,3 +62,20 @@
   color: var(--table-of-contents-focus-text-color);
   border-left-color: var(--table-of-contents-focus-border-left-color);
 }
+
+/* Portfolio tweak: the floating box sat over the side navigation.
+   Show it in the empty space right of the post on wide screens only; hide it elsewhere. */
+#toc-container {
+  top: 80px;
+  left: auto;
+  right: 16px;
+  width: 240px;
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+}
+
+@media screen and (max-width: 1399px) {
+  #toc-container {
+    display: none;
+  }
+}

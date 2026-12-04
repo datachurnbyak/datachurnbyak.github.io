@@ -17,3 +17,7 @@ vendor/
 
 # Claude Code local settings (launch.json is shared on purpose)
 .claude/settings.local.json
+_site_drafts/
+
+# local post drafts (ak-blog skill); published posts live in _posts/
+_drafts/

@@ -186,3 +186,10 @@
   margin-left: unset;
   margin-right: unset;
 }
+
+/* the side navigation already shows the photo on wider screens (side nav closes at 767px) */
+@media screen and (min-width: 768px) {
+  .portfolio-hero-photo {
+    display: none;
+  }
+}

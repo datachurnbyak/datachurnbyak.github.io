@@ -37,7 +37,6 @@ meta_description: "Objects in R"
 #published: false
 ---
 
-### Objects in R
 <!-- outline-start -->
 
 R by design is a functional programming language hence the original

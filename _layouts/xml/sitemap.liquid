@@ -17,7 +17,7 @@ xmlns:xhtml="http://www.w3.org/1999/xhtml"
 
 {%- comment %} create an empty array {% endcomment -%}
 {%- assign all_pages = '' | split: '' -%}
-{%- assign all_pages = all_pages | push: site.posts | push: site.html_pages -%}
+{%- assign all_pages = all_pages | push: site.posts | push: site.html_pages | push: site.projects -%}
 
 {%- for pages in all_pages %}
   {%- for _page in pages %}

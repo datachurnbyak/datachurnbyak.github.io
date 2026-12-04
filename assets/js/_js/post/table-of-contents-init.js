@@ -28,14 +28,7 @@
           target: tocNavSelector
         });
 
-        /* set toc box top position below the toc-view-top */
-        let tocViewId = $("#toc-view-top");
-        if (tocViewId.length > 0) {
-          /* get tocViewId bottom position */
-          let tocViewIdBottom = (tocViewId.offset().top - $(window).scrollTop()) + tocViewId.outerHeight();
-          /* set toc top */
-          tocContainer.css({ top: tocViewIdBottom + 'px' });
-        }
+        /* portfolio tweak: the box now sits top-right via CSS (table-of-contents.scss), not below the side nav */
         return true;
       }
 

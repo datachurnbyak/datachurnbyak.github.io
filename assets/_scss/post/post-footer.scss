@@ -1,0 +1,35 @@
+/* End of post: contact line and older/newer links (see _includes/post_common/post-footer.html) */
+
+.post-footer-contact {
+  font-size: 1.5rem;
+  margin: 0;
+}
+
+.post-footer-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--body-hr-color);
+}
+
+.post-footer-nav a {
+  display: block;
+  max-width: 48%;
+  font-size: 1.45rem;
+  line-height: 2rem;
+}
+
+.post-footer-nav a span {
+  display: block;
+  font-size: 1.2rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--body-text-color);
+}
+
+.post-footer-next {
+  text-align: right;
+  margin-left: auto;
+}

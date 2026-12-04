@@ -1,0 +1,35 @@
+{%- comment -%}
+  End of every post: an invitation to get in touch (in place of comments),
+  then links to the previous and next post by title.
+{%- endcomment -%}
+{%- assign contact_email = nil -%}
+{%- assign contact_linkedin = nil -%}
+{%- for item in site.data.owner.contacts -%}
+  {%- if item.email -%}{%- assign contact_email = item.email -%}{%- endif -%}
+  {%- if item.linkedin -%}{%- assign contact_linkedin = item.linkedin -%}{%- endif -%}
+{%- endfor -%}
+
+<div class="multipurpose-container post-footer">
+  <p class="post-footer-contact">
+    <i class="fa fa-comments-o fa-fw" aria-hidden="true"></i>
+    Questions or ideas about this post?
+    {%- if contact_email %} <a href="mailto:{{ contact_email }}">Email me</a>{% endif -%}
+    {%- if contact_email and contact_linkedin %} or{% endif -%}
+    {%- if contact_linkedin %} <a href="https://www.linkedin.com/in/{{ contact_linkedin }}" target="_blank" rel="noopener">connect on LinkedIn</a>{% endif -%}.
+  </p>
+
+  {%- if page.previous or page.next %}
+  <nav class="post-footer-nav" aria-label="More posts">
+    {%- if page.previous %}
+    <a class="post-footer-prev" href="{{ site.baseurl }}{{ page.previous.url }}">
+      <span>← Older</span>{{ page.previous.title }}
+    </a>
+    {%- else %}<span></span>{% endif %}
+    {%- if page.next %}
+    <a class="post-footer-next" href="{{ site.baseurl }}{{ page.next.url }}">
+      <span>Newer →</span>{{ page.next.title }}
+    </a>
+    {%- endif %}
+  </nav>
+  {%- endif %}
+</div>

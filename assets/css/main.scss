@@ -216,6 +216,7 @@
 {% endif %}
 
 {% if post_exist %}
+  @import "post/post-footer";
   {% if site.data.conf.posts.share_buttons == true %}
     @import "post/share";
   {% endif %}

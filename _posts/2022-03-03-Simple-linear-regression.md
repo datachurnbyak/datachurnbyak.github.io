@@ -37,7 +37,6 @@ meta_description: " Learning Linear regression with R "
 #published: false
 ---
 
-### Simple Linear Regression
 <!-- outline-start -->
 This is a statistical method to establish a linear relationship between
 two quantitative variables such that one variable can give an estimate

@@ -20,7 +20,19 @@ timezone: "America/Chicago"
 ###########################################################
 # Front Matter Defaults (https://jekyllrb.com/docs/configuration/front-matter-defaults/)
 ###########################################################
+collections:
+  # one Markdown file per project in _projects/, each with its own page at /projects/<file-name>/
+  projects:
+    output: true
+    permalink: /projects/:name/
+
 defaults:
+  - scope:
+      path: ""
+      type: "projects"
+    values:
+      layout: "project"
+
   # for posts
   - scope:
       # to separate language posts folders
@@ -28,6 +40,13 @@ defaults:
     values:
       layout: "post"
       permalink: /posts/:path
+
+  # drafts (local preview only: `jekyll serve --drafts`), used by the ak-blog skill
+  - scope:
+      path: "_drafts"
+    values:
+      layout: "post"
+      permalink: /posts/:slug
 
   # for multilingual posts
   - scope:
@@ -120,4 +139,4 @@ sass:
 ###########################################################
 # Exclude these files or folders from production site
 ###########################################################
-exclude: ["Gemfile*", "README*", "LICENSE", "docs", "vendor", ".bundle", ".sass-cache", ".jekyll-cache", ".ipynb_checkpoints", ".claude"]
+exclude: ["Gemfile*", "README*", "LICENSE", "docs", "vendor", ".bundle", ".sass-cache", ".jekyll-cache", ".ipynb_checkpoints", ".claude", "_site_drafts"]

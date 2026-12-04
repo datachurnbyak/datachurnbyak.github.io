@@ -48,8 +48,7 @@ layout: default
   {%- endif %}
 </div>
 
-{%- assign project_data = site.data.content.projects[lng].page_data -%}
-{%- assign featured = project_data.list | where: "featured", true -%}
+{%- assign featured = site.projects | where: "featured", true | sort: "order" -%}
 {%- if featured.size > 0 %}
 {%- include multi_lng/get-page-by-layout.liquid layout = 'projects' -%}
 {%- assign projects_url = site.baseurl | append: layout_page_obj.url -%}
@@ -57,14 +56,13 @@ layout: default
   <h1>{{ page.featured_title | default: "Featured projects" }}</h1>
   <div class="portfolio-cards">
     {%- for prj in featured %}
-    {%- include default/img/get-img-path.liquid img_name=prj.img layout='projects' absolute=false %}
-    <a class="portfolio-card" href="{{ projects_url }}#{{ prj.type }}">
+    <a class="portfolio-card" href="{{ site.baseurl }}{{ prj.url }}">
       {%- if prj.img %}
-      <div class="portfolio-card-img"><img src="{{ get_img_path_out }}" alt="{{ prj.img_title | default: prj.project_name }}"></div>
+      <div class="portfolio-card-img"><img src="{{ site.baseurl }}{{ prj.img }}" alt="{{ prj.img_title | default: prj.title }}"></div>
       {%- endif %}
       <div class="portfolio-card-body">
-        <h2>{{ prj.project_name }}</h2>
-        <p>{{ prj.project_excerpt | strip_html | truncatewords: 30 }}</p>
+        <h2>{{ prj.title }}</h2>
+        <p>{{ prj.excerpt | strip_html | truncatewords: 30 }}</p>
       </div>
     </a>
     {%- endfor %}

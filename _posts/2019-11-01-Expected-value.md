@@ -37,8 +37,6 @@ meta_description: "Expected value"
 #published: false
 ---
 
-# Expected value
-
 ### Expected value of a random variable
 <!-- outline-start -->
 

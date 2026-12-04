@@ -56,7 +56,8 @@
           {%- endif -%}
         </div>
       {% endif -%}
-      <p class="footer-powered"><span>Pwrd by </span><a href="https://github.com/MrGreensWorkshop/MrGreen-JekyllTheme" target="_blank" rel="noopener noreferrer">Mr. Green</a></p>
+      {%- include multi_lng/get-page-by-layout.liquid layout = 'links' -%}
+      <p class="footer-powered">{% if layout_page_obj %}<a href="{{ site.baseurl }}{{ layout_page_obj.url }}">Resources</a><span> · </span>{% endif %}<span>Pwrd by </span><a href="https://github.com/MrGreensWorkshop/MrGreen-JekyllTheme" target="_blank" rel="noopener noreferrer">Mr. Green</a></p>
     </footer>
   </div>
 </div>

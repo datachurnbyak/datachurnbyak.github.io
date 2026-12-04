@@ -117,7 +117,7 @@ share_buttons_tooltip: true
 pager_navigation_post_list: page_numbers
 
 # pager for every post page
-pager_navigation_post: page_numbers
+pager_navigation_post: prev_next_buttons
 
 # post page pager buttons alignment and blog thumbnail list pager buttons (if prev_next_buttons is enabled)
 # if you want to center aligned buttons, please set to false.
@@ -136,7 +136,7 @@ pager_page_numbers_first_last_buttons: true
 ###########################################################
 comments:
   # to enable comments please set to true, comments can be disabled on any post by setting comments_disable: true
-  enable: true
+  enable: false
   # make sure disqus_shortname is set in _data/owner.yml
   disqus:
     # to enable disqus comments please set to true
