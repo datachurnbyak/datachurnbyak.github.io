@@ -75,6 +75,11 @@ page_data:
       url: https://www.youtube.com/playlist?list=PLLssT5z_DsK-h9vYZkQkYNWcItqhlRJLN
       info: "Full course on ML provided by Andrew Ng from Stanford University. 112 videos covering topics on ML and AI. "
 
+    - type: id_Stat
+      title: ML book 
+      url: https://christophm.github.io/interpretable-ml-book/storytime.html
+      info: "Useful resource for understanding ML algorithms "
+
     - type: id_dataViz
       title: Dataviz Inspiration  
       url: https://www.dataviz-inspiration.com/
@@ -90,6 +95,12 @@ page_data:
       title: Data visualization 
       url: https://clauswilke.com/dataviz/index.html
       info: "Fundamentals of Data Visualization: A primer on making informative and compelling figures - By Claus O. Wilke ."
+
+    - type: id_dataViz
+      title: ComplexHeatmap  
+      url: https://jokergoo.github.io/ComplexHeatmap-reference/book/index.html
+      info: "Complex Heatmap is the most flexible method of making heatmaps in R" 
+
 
     # programming
     - type: id_programming

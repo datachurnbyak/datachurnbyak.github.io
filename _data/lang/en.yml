@@ -27,7 +27,7 @@ not_found:
 no_translation_tooltip: No Translation
 
 navigation:
-  brand_sub_text: Data blogs
+  brand_sub_text: Bioinformatics & data science
   contact_header: Contact
 
 color_scheme_switch_tooltip: Color scheme
@@ -101,8 +101,8 @@ post:
 
 # for post-list layout
 post-list:
-  title: Notes
-  button_name: Notes
+  title: Blog
+  button_name: Blog
   upside_down_tabs:
     tab:
       all: All
@@ -127,8 +127,8 @@ post-list:
 home:
   title: Welcome
   button_name: Home
-  new_posts_title: New Articles
-  new_posts_show_more_button: View More ...
+  new_posts_title: Latest posts
+  new_posts_show_more_button: All posts →
   # you can use $site_brand in line1 and line2 to convert your site.data.owner.brand text
   top_header_line1: "Welcome To The"
   # if commented, top header will be a single line
@@ -144,7 +144,7 @@ archives:
 about:
   title: About
   button_name: About
-  sub_title: "Bioinformatics and data science enthusiastic "
+  sub_title: "Bioinformatician · Baylor College of Medicine"
   email_title: email
 
 # for links layout
@@ -156,8 +156,8 @@ links:
 
 # for projects layout
 projects:
-  title: Notebook
-  button_name: Notebooks
+  title: Projects
+  button_name: Projects
   read_more_text: Read more
   read_less_text: Read less
 

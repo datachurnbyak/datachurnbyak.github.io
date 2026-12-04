@@ -1,0 +1,19 @@
+# Jekyll build output and caches
+_site/
+.sass-cache/
+.jekyll-cache/
+.jekyll-metadata
+
+# Ruby / bundler
+.bundle/
+vendor/
+
+# OS and editor junk
+.DS_Store
+.ipynb_checkpoints/
+*.swp
+.vscode/
+.idea/
+
+# Claude Code local settings (launch.json is shared on purpose)
+.claude/settings.local.json

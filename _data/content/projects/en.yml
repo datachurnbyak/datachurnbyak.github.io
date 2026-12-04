@@ -4,8 +4,8 @@
 ###########################################################
 page_data:
   main:
-    header: "Project Notebooks"
-    info: "My projects are organized into following notebooks."
+    header: "Projects"
+    info: "Selected projects, results and the notes behind them."
     text_color: "white"
     # if you don't want to use background image, comment it. back_color will be activated.
     img: ":heading.jpg"
@@ -29,6 +29,7 @@ page_data:
     # Statistics
     - type: id_statistics
       project_name: "Statistics - The intuitive way"
+      featured: true
       project_excerpt: "The impressive and complicated models frequently showcased as triumph of cutting edge advancement in AI and computer science on the heart relies on the principles and theorems developed in statistics and mathematics. Therefore one of my top priority projects is to have clear idea on concepts like sampling distribution, hypothesis testing, analysis of variance and experimental design."
       img: ":Statistics.svg"
       img_title: "img statistics1"
@@ -76,13 +77,14 @@ page_data:
         Different people start learning to code at different time point in there career with different goals. I myself had started coding because ... 
     - type: id_bioinformatics
       project_name: "Bioinformatics projects "
+      featured: true
       project_excerpt: "DGCA, MEGENA, and rna seq"
       img: ":bioinformatics.svg"
       img_title: "img bioinformatics"
       date: "2021-06-08"
       post: |
         These are the there projects I am working on now.
-        1. [DGCA](../posts/2022-07-01-html_insidemd)
+        1. DGCA
         2. MEGENA
         3. EDGER
     

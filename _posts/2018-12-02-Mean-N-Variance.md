@@ -16,11 +16,11 @@ img: ":meanVar.svg"
 #comments_disable: true
 
 # publish date
-date: 2018-12-02 08:11:06 +0900
+date: 2018-12-02 08:11:06 -0600
 
 # seo
 # if not specified, date will be used.
-meta_modify_date: 2018-12-02 08:11:06 +0900
+meta_modify_date: 2018-12-02 08:11:06 -0600
 # check the meta_common_description in _data/lang/[language].yml
 meta_description: " Starting statistics with mean and variance  "
 

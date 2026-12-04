@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "jekyll",
+      "runtimeExecutable": "/bin/zsh",
+      "runtimeArgs": ["-c", "export PATH=\"$HOME/.gem/ruby/2.6.0/bin:$PATH\"; bundle _2.3.15_ exec jekyll serve --port 4000 --skip-initial-build"],
+      "port": 4000
+    }
+  ]
+}

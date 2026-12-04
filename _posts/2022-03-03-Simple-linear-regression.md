@@ -16,11 +16,11 @@ img: ":simple-linear-regression-_files/figure-markdown/unnamed-chunk-3-1 copy.sv
 #comments_disable: true
 
 # publish date
-date: 2022-03-03 08:11:06 +0900
+date: 2022-03-03 08:11:06 -0600
 
 # seo
 # if not specified, date will be used.
-meta_modify_date: 2022-03-03 08:11:06 +0900
+meta_modify_date: 2022-03-03 08:11:06 -0600
 # check the meta_common_description in _data/lang/[language].yml
 meta_description: " Learning Linear regression with R "
 

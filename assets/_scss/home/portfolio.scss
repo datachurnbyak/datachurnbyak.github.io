@@ -1,0 +1,188 @@
+/* Portfolio homepage (hero, focus areas, featured projects).
+ * Uses the theme's color variables, so light and dark schemes both work.
+*/
+
+.portfolio-hero {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--text-spacing) + 10px);
+  background:
+    linear-gradient(135deg, rgba(65, 98, 137, 0.12), rgba(65, 98, 137, 0) 60%),
+    var(--multipurpose-container-background-color);
+}
+
+.portfolio-hero-photo {
+  flex: 0 0 auto;
+  width: 160px;
+  height: 160px;
+  object-fit: cover;
+  object-position: center 25%;
+  border-radius: 50%;
+  border: 4px solid var(--multipurpose-container-background-color);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+.portfolio-hero-text h1 {
+  font-size: 3.6rem;
+  font-weight: 700;
+  margin: 0 0 4px 0;
+  color: var(--body-header-text-color);
+}
+
+.portfolio-hero-role {
+  font-size: 1.7rem;
+  font-weight: 500;
+  margin: 0 0 10px 0;
+  color: var(--body-anchor-text-color);
+}
+
+.portfolio-hero-tagline {
+  font-size: 1.6rem;
+  line-height: 2.4rem;
+  margin: 0 0 16px 0;
+}
+
+.portfolio-hero-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.portfolio-btn {
+  display: inline-block;
+  padding: 7px 14px;
+  font-size: 1.4rem;
+  font-weight: 500;
+  border-radius: 6px;
+  border: 1px solid var(--body-anchor-text-color);
+  color: var(--body-anchor-text-color);
+  text-decoration: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.portfolio-btn:hover,
+.portfolio-btn:focus {
+  background-color: var(--body-anchor-text-color);
+  color: #fff;
+  text-decoration: none;
+}
+
+.portfolio-btn-primary {
+  background-color: var(--body-anchor-text-color);
+  color: #fff;
+}
+
+.portfolio-btn-primary:hover,
+.portfolio-btn-primary:focus {
+  background-color: var(--body-anchor-hover-text-color);
+  border-color: var(--body-anchor-hover-text-color);
+}
+
+/* intro text: left aligned reads better than the theme's justify */
+.portfolio-intro .home-intro-text {
+  text-align: left;
+  margin-top: 0;
+}
+
+.portfolio-focus {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin: 16px 0 0 0;
+}
+
+.portfolio-focus > li {
+  font-size: 1.3rem;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--body-hr-color);
+  background-color: var(--body-background-color);
+}
+
+.portfolio-featured h1 {
+  font-size: 2.2rem;
+  margin-top: 0;
+}
+
+.portfolio-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.portfolio-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--body-hr-color);
+  border-radius: 8px;
+  overflow: hidden;
+  color: var(--body-text-color);
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.portfolio-card:hover,
+.portfolio-card:focus {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  color: var(--body-text-color);
+  text-decoration: none;
+}
+
+.portfolio-card-img {
+  height: 140px;
+  background-color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.portfolio-card-img img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.portfolio-card-body {
+  padding: 10px 12px 12px 12px;
+}
+
+.portfolio-card-body h2 {
+  font-size: 1.7rem;
+  margin: 0 0 6px 0;
+  color: var(--body-header-text-color);
+}
+
+.portfolio-card-body p {
+  font-size: 1.35rem;
+  line-height: 2rem;
+  margin: 0;
+}
+
+.portfolio-more {
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 1.5rem;
+}
+
+@media screen and (max-width: 600px) {
+  .portfolio-hero {
+    flex-direction: column;
+    text-align: center;
+  }
+  .portfolio-hero-buttons {
+    justify-content: center;
+  }
+  .portfolio-hero-text h1 {
+    font-size: 3rem;
+  }
+}
+
+/* make "Latest posts" line up with the other homepage cards */
+.new-posts-container {
+  margin-left: unset;
+  margin-right: unset;
+}
