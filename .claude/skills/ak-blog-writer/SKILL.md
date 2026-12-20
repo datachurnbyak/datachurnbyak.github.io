@@ -19,7 +19,7 @@ bioinformatics jobs, so two things matter most:
 | Path | What it is |
 |---|---|
 | `references/style-guide.md` | structure, code/output conventions, math, toggles, voice, length, multi-omics rules, checklist |
-| `assets/post-template.Rmd` | starting skeleton with front matter, outline markers, toggles, conclusion table, session info |
+| `assets/post-template.Rmd` | starting skeleton with front matter, outline markers, toggles, conclusion table |
 | `scripts/knit_post.R` | knits `_rmd/<slug>.Rmd` into `_drafts/<slug>.md` with figures in `assets/img/posts/<slug>/` |
 | `docs/blog-topics.md` (repo) | backlog of multi-omics topics with the experiment and data for each |
 
@@ -37,7 +37,9 @@ writing code:
 - the one-sentence takeaway
 - the simulation: what is true signal, what is noise, sizes, what the common approach will get wrong
 - the by-hand step and which built-in function confirms it
-- the public dataset (name, source, size, package or URL) and what it should show
+- the publication date (from `docs/blog-topics.md`; if it is in the past, follow "Posts with a past publication
+  date" below)
+- the public dataset (name, source, size, package or URL, and when it became public) and what it should show
 - the summary table's rows and columns
 - packages needed, marking any not installed
 
@@ -58,7 +60,8 @@ Copy `assets/post-template.Rmd` to `_rmd/<slug>.Rmd` and fill it in, following t
 - By hand, then built-in, then `all.equal` or a side-by-side print.
 - The fix, as `#### Steps:` with `##### 1.` numbered steps.
 - Real public data, cached to `_rmd/data/` on first run (`if (!file.exists(f)) download.file(...)`).
-- Conclusion paragraph and table, References with DOI links, session info in a toggle.
+- Conclusion paragraph and table, References with DOI links. No `sessionInfo()` block: it adds nothing for the
+  reader and prints the R version and knit date.
 - Numbers in prose come from inline R: `` `r round(x, 1)` ``. Write the prose that interprets an output only after
   you have seen that output (step 3), and refer to specific values.
 
@@ -100,6 +103,36 @@ When the user says publish: `python3 .claude/skills/ak-blog/scripts/note2post.py
 commit the post, `_rmd/<slug>.Rmd` and `assets/img/posts/<slug>/` together on a branch (not `master`), mark the
 topic `published` in `docs/blog-topics.md`, and leave pushing to the user unless they ask for it in so many words.
 If you knit again after publishing, copy the new body into the `_posts/` file by hand, keeping its date.
+
+## Posts with a past publication date
+
+Some posts carry a planned date in the past (the date is listed per topic in `docs/blog-topics.md`). Then everything
+in the post must have existed on that date. Fix the date in the outline (step 1) and check against it:
+
+- **Data:** only datasets that were public before the date. Download from a pinned version or commit dated before
+  it (GitHub: `raw.githubusercontent.com/<owner>/<repo>/<sha>/<path>`, with the sha from
+  `api.github.com/repos/<owner>/<repo>/commits?path=<path>`). Record the source, version and its date in
+  `docs/blog-topics.md`, not in the post.
+- **Software:** only packages, functions and arguments released before the date. Check the package NEWS when
+  unsure. Common traps:
+
+  | Feature | First available |
+  |---|---|
+  | native pipe `\|>`, lambda `\(x)` | R 4.1.0, May 2021 |
+  | ggplot2 `linewidth` (use `size` before) | ggplot2 3.4.0, Nov 2022 |
+  | dplyr `.by`, `join_by()`, `reframe()` | dplyr 1.1.0, Jan 2023 |
+  | ggplot2 3.5.0 legend and guide changes | Feb 2024 |
+  | R 4.2.0 / 4.3.0 / 4.4.0 / 4.5.0 | Apr 2022 / Apr 2023 / Apr 2024 / Apr 2025 |
+
+  Bioconductor releases come each April and October or November. Prefer base R and long-stable functions;
+  they also make the post easier to rerun.
+- **References:** only work published before the date (check the month, not only the year). No "recently",
+  "as of <year>" or events after the date.
+- **Output:** no `sessionInfo()` (it prints the current R version and date). Don't print package versions.
+- **Publish** with `python3 .claude/skills/ak-blog/scripts/note2post.py publish _drafts/<slug>.md --date <date>`,
+  which sets `date`, `meta_modify_date` and the file name.
+- Only the post's date moves. Never write a false access date, version or provenance statement, and never rewrite
+  git commit dates.
 
 ## Hard rules
 

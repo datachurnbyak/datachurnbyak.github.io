@@ -116,12 +116,39 @@ A second skill in `.claude/skills/ak-blog-writer/` writes new posts in the style
 data with a known answer, show the common method fail, explain why, fix it, check on public data. Posts are written
 as R Markdown in `_rmd/<slug>.Rmd` and knitted by `scripts/knit_post.R` into `_drafts/<slug>.md`, with figures in
 `assets/img/posts/<slug>/`, so every output in a post is real. `references/style-guide.md` describes the house
-style; `assets/post-template.Rmd` is the starting skeleton. `docs/blog-topics.md` holds 10 multi-omics topic ideas.
+style; `assets/post-template.Rmd` is the starting skeleton. `docs/blog-topics.md` holds 10 multi-omics topic ideas, plus topics 11–15 on bulk and single-cell expression
+(limma/edgeR/DESeq2 disagreement, log2 fold change, batch in the design, replicates and pseudobulk, GSEA vs GSVA)
+chosen from Q&A-forum evidence in `~/blog-research/qa-forums`.
 `.gitignore` now skips `_rmd/data/` (downloaded data) and knit caches.
 
-Drafts so far (sources in `_rmd/`, knitted drafts in `_drafts/`, figures in `assets/img/posts/<slug>/`):
-topic 1 `concatenated-pca-multiomics` (test, real-data section still to do) and topic 2
-`missing-values-proteomics-imputation` (complete draft, uses the public CPTAC study 6 spike-in data).
+Drafts so far (sources in `_rmd/`, knitted drafts in `_drafts/`, figures in `assets/img/posts/<slug>/`, data cached
+in git-ignored `_rmd/data/`): topic 1 `concatenated-pca-multiomics` (planned date 2022-08-03), topic 2
+`missing-values-proteomics-imputation` (dated at publication), topic 3 `metabolomics-signal-drift-qc-correction`
+(2022-09-10), topic 4 `metabolite-enrichment-background` (2023-03-19) topic 5
+`compositional-microbiome-metabolome` (2023-09-25) topic 6 `sample-swaps-multiomics` (2024-02-19) topic 7
+`mrna-protein-correlation-noise` (2024-05-09) topic 8 `overfit-multiomics-signature` (2024-10-11) topic 9
+`differential-coexpression` (2025-02-17) and topic 10 `id-mapping-multiomics` (2025-11-08). The
+`breast.TCGA` download in topic 1 is now pinned to a mixOmics commit from June 2022 (the file itself is unchanged
+since 2018). Planned dates and pinned data sources are
+in `docs/blog-topics.md`; the skill's "Posts with a past publication date" section lists the rules.
+
+Ten more drafts (topics 16–25, December 2026), dated to close the remaining gaps from 2020 on:
+`survival-analysis-r-cutpoint` (2020-08-19), `rnaseq-normalization-cpm-tpm-tmm` (2020-12-09),
+`interaction-terms-difference-of-differences` (2021-10-06), `padj-na-independent-filtering` (2022-12-07),
+`methylation-beta-vs-m-values` (2023-06-14), `wgcna-soft-threshold` (2023-12-13),
+`bulk-deconvolution-cell-proportions` (2024-07-17), `clustering-resolution-double-dipping` (2025-06-11),
+`metabolomics-normalization-pqn` (2026-03-18) and `anndata-x-raw-layers` (2026-07-15, a Python post knitted through
+reticulate). They were knitted with the R 4.4.3 at `/usr/local/bin/Rscript` (the miniforge R named in the skill is
+no longer on this Mac); Python from the `SC_scanpy` conda env. No packages were installed: Bioconductor data
+packages were read from their source tarballs of a release before each post's date. Downloads in the git-ignored
+`_rmd/data/` grew by about 800 MB (largest: `seqc_1.24.0.tar.gz` 188 MB, the June 2020 TCGA RSEM table 192 MB,
+minfiData 196 MB unpacked, GSE85311 intensities 102 MB).
+
+Local preview from the `/Volumes` copy: the Browser preview server cannot read the folder (macOS permission) and
+bundler 2.3.15 is missing from the new home folder, so the site was built from the shell with the vendored gems:
+`GEM_HOME=vendor/bundle/ruby/2.6.0 GEM_PATH=vendor/bundle/ruby/2.6.0 JEKYLL_NO_BUNDLER_REQUIRE=true ruby
+vendor/bundle/ruby/2.6.0/bin/jekyll build --drafts --destination <dir>`. `gem install bundler:2.3.15` restores the
+usual `bundle exec` route.
 
 ## 11. Research for posts lives outside this repo
 

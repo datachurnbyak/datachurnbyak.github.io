@@ -82,6 +82,8 @@ The reader should be able to copy the chunks top to bottom into R and get the sa
 
 - MathJax with `$$`, both inline (`$$\lambda_1$$`) and display (blank line, `$$`, equation, `$$`).
   Never single `$`.
+- No `|` inside math: kramdown reads it as a table column and the equation shows as raw text. Write absolute
+  values and norms as `\lvert t \rvert`, `\lVert x \rVert`, and conditioning as `\mid`.
 - Define every symbol the first time it appears ($$n$$ samples, $$p_k$$ features in block $$k$$).
 - Display equations for the key quantity, then an "Intuitive explanation of …" subsection in words.
 - Keep derivations short and tied to code: the next chunk computes the equation just shown.
@@ -137,7 +139,8 @@ meta_modify_date: YYYY-MM-DD 09:00:00 -0600
 meta_description: "<~150 characters for search results and link previews>"
 ```
 
-- Time zone is always `-0600`. The publish step (ak-blog `publish`) sets the date and file name.
+- Time zone is always `-0600`. The publish step (ak-blog `publish`, with `--date` for a planned past date) sets the
+  date and file name.
 - `output: md_document` stays in the Rmd only; the knit script removes it.
 
 ## 9. Multi-omics posts: extra rules
@@ -168,4 +171,6 @@ These posts exist to show understanding of multi-omics analysis to prospective e
 - [ ] Toggles have unique `toggle-name`s; no curly quotes inside `{% %}` tags.
 - [ ] Data is public and cited; nothing from BCM or private notes; privacy scan passes.
 - [ ] Knit summary: words, chunks and figures within the ranges in section 7.
+- [ ] Backdated post: every dataset, package function and reference existed before the post's date; no
+      `sessionInfo()`.
 - [ ] Draft previews correctly at `http://localhost:4001/posts/<slug>` (math renders, toggles open, images load).

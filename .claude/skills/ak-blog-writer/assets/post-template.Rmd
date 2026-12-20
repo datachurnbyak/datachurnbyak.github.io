@@ -101,10 +101,3 @@ One paragraph: what was shown, the rule of thumb, when it does not apply.
 ### References:
 
 - Author et al. Year. Title. Journal. <https://doi.org/...>
-
-{% capture text-capture %}
-```{r session-info}
-sessionInfo()
-```
-{% endcapture %}
-{% include widgets/toggle-field-code.html toggle-name="toggle-session" button-text="R session info" toggle-text=text-capture footer="" %}
