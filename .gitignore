@@ -15,8 +15,9 @@ vendor/
 .vscode/
 .idea/
 
-# Claude Code local settings (launch.json is shared on purpose)
-.claude/settings.local.json
+# Claude Code folder (skills, launch.json, local settings) stays on this machine only
+.claude/
+.Rhistory
 _site_drafts/
 _site_lan/
 
