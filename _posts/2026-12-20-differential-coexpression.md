@@ -143,7 +143,7 @@ A correlation describes how two genes vary together *in the samples we have*. It
 
 **2. Different spread.** In both groups $$g_2 = 0.5\, g_1 + \varepsilon$$ with the same noise, so the regulation is identical. But $$g_1$$ varies less in group B (sd 0.4 instead of 1), for example because the condition clamps its range.
 
-**3. Different measurement noise.** The true correlation is 0.6 in both groups, but group B was measured with noisier technology or in a worse batch, which attenuates its correlation (the subject of [an earlier post](/posts/mrna-protein-correlation-noise)).
+**3. Different measurement noise.** The true correlation is 0.6 in both groups, but group B was measured with noisier technology or in a worse batch, which attenuates its correlation (the subject of [an earlier post](/posts/2026-12-20-mrna-protein-correlation-noise)).
 
 ``` r
 set.seed(3)

@@ -344,7 +344,7 @@ round(rbind(`~ batch + cond` = attr(dispersionFunction(dds), "coefficients"),
 round(median(dispersions(dds_cond) / dispersions(dds), na.rm = TRUE), 2)   # median ratio, ~ cond over ~ batch + cond
 ```
 
-Leaving the batch out raised the asymptotic dispersion from `r round(attr(dispersionFunction(dds), "coefficients")[["asymptDisp"]], 3)` to `r round(attr(dispersionFunction(dds_cond), "coefficients")[["asymptDisp"]], 3)`. Every test gets wider error bars, which is the conservative p-value histogram I showed in the [post on NA and 1 in padj](/posts/padj-na-independent-filtering).
+Leaving the batch out raised the asymptotic dispersion from `r round(attr(dispersionFunction(dds), "coefficients")[["asymptDisp"]], 3)` to `r round(attr(dispersionFunction(dds_cond), "coefficients")[["asymptDisp"]], 3)`. Every test gets wider error bars, which is the conservative p-value histogram I showed in the [post on NA and 1 in padj](/posts/2026-12-20-padj-na-independent-filtering).
 
 ### More than two groups: coef or contrast?
 

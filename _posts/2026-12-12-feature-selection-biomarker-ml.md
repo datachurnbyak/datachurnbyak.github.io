@@ -16,7 +16,7 @@ meta_description: "Selecting genes before a classifier: what it does to accuracy
 
 > If I keep 20 genes out of 5,000, how much accuracy do I gain or lose, how much time do I save, and would the same 20 genes come back with different samples?
 
-In an [earlier post](/posts/overfit-multiomics-signature) we saw that selecting features on all samples and then cross-validating can make random numbers look like a signature. This post is the practical companion: what the common selection methods (filters, wrappers and embedded methods) do to accuracy, compute and the gene list, measured with scikit-learn. We first simulate 200 samples and 5,000 genes where we know which 20 genes matter, then repeat the comparison on TCGA breast tumours, separating Luminal A from Luminal B.
+In an [earlier post](/posts/2026-12-20-overfit-multiomics-signature) we saw that selecting features on all samples and then cross-validating can make random numbers look like a signature. This post is the practical companion: what the common selection methods (filters, wrappers and embedded methods) do to accuracy, compute and the gene list, measured with scikit-learn. We first simulate 200 samples and 5,000 genes where we know which 20 genes matter, then repeat the comparison on TCGA breast tumours, separating Luminal A from Luminal B.
 
 ### Background
 
@@ -401,7 +401,7 @@ leak_sim.groupby("k")[["leaky", "honest"]].mean().round(3)
     ## 100  0.927   0.517
     ## 500  0.994   0.522
 
-With labels that mean nothing, selecting 20 genes on all samples gives a cross-validated balanced accuracy of 0.80, 100 genes give 0.93, and 500 genes give 0.99. The pipeline that selects inside the folds stays between 0.51 and 0.52, as it should. Fig 3 shows every shuffle. The leak grows with $$k$$ here because the logistic regression on the selected genes can combine more chance differences, each of which was chosen because it separates the held-out samples too. The [overfitting post](/posts/overfit-multiomics-signature) goes through this leak, and the permutation test that catches it, in more detail.
+With labels that mean nothing, selecting 20 genes on all samples gives a cross-validated balanced accuracy of 0.80, 100 genes give 0.93, and 500 genes give 0.99. The pipeline that selects inside the folds stays between 0.51 and 0.52, as it should. Fig 3 shows every shuffle. The leak grows with $$k$$ here because the logistic regression on the selected genes can combine more chance differences, each of which was chosen because it separates the held-out samples too. The [overfitting post](/posts/2026-12-20-overfit-multiomics-signature) goes through this leak, and the permutation test that catches it, in more detail.
 
 {% capture text-capture %}
 

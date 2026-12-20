@@ -443,7 +443,7 @@ round(median(dispersions(dds_cond) / dispersions(dds), na.rm = TRUE), 2)   # med
 
     ## [1] 1.33
 
-Leaving the batch out raised the asymptotic dispersion from 0.043 to 0.119. Every test gets wider error bars, which is the conservative p-value histogram I showed in the [post on NA and 1 in padj](/posts/padj-na-independent-filtering).
+Leaving the batch out raised the asymptotic dispersion from 0.043 to 0.119. Every test gets wider error bars, which is the conservative p-value histogram I showed in the [post on NA and 1 in padj](/posts/2026-12-20-padj-na-independent-filtering).
 
 ### More than two groups: coef or contrast?
 

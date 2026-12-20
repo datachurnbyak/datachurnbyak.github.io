@@ -220,7 +220,7 @@ Matching the `r fmt(length(prot_sym))` proteins to RNA by the symbols the two ta
 
 #### Metabolites: from peaks to pathways
 
-The stool metabolome of Franzosa et al. (2019) has 220 samples from people with Crohn's disease, ulcerative colitis and controls, measured by four LC-MS methods. I use the curated copy and its feature annotation from the microbiome–metabolome data collection of Muller et al. (2022), and the KEGG human pathway table from an [earlier post](/posts/metabolite-enrichment-background).
+The stool metabolome of Franzosa et al. (2019) has 220 samples from people with Crohn's disease, ulcerative colitis and controls, measured by four LC-MS methods. I use the curated copy and its feature annotation from the microbiome–metabolome data collection of Muller et al. (2022), and the KEGG human pathway table from an [earlier post](/posts/2026-12-20-metabolite-enrichment-background).
 
 {% capture text-capture %}
 ```{r load-mtb}

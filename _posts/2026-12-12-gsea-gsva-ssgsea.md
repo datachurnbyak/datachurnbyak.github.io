@@ -31,7 +31,7 @@ They also differ in **what is resampled** to get a p-value. Over-representation 
 
 The methods in this post:
 
-1.  **ORA**: a hypergeometric test of the overlap between the list of differentially expressed (DE) genes and $$S$$. Competitive, genes. The [metabolite enrichment post](/posts/metabolite-enrichment-background) covers it and why its background matters.
+1.  **ORA**: a hypergeometric test of the overlap between the list of differentially expressed (DE) genes and $$S$$. Competitive, genes. The [metabolite enrichment post](/posts/2026-12-20-metabolite-enrichment-background) covers it and why its background matters.
 2.  **Pre-ranked GSEA** (Subramanian et al. 2005), with fgsea (Korotkevich et al. 2021): rank all genes by the limma moderated $$t_i$$, walk down the list, step up at genes in $$S$$ and down at the others; the enrichment score (ES) is the largest deviation of the walk from zero. Competitive, genes.
 3.  **camera** (Wu and Smyth 2012): the mean $$t$$ of the set against the others, with a variance inflation factor for the correlation between genes. Competitive, genes, correlation-aware.
 4.  **fry**, a fast version of roast (Wu et al. 2010): rotates the residuals of the samples. Self-contained, samples.
@@ -583,7 +583,7 @@ c(genes = nrow(v), DE = sum(tt_a$adj.P.Val < 0.05), share_DE = round(mean(tt_a$a
 
 Dexamethasone changes a lot: 31% of the 15,926 expressed genes are DE at 5% FDR. That is the situation where competitive and self-contained tests part ways.
 
-airway's rows are Ensembl gene IDs. msigdbr gives each set member's Ensembl ID next to its symbol, so the sets can be built in Ensembl IDs directly, with no separate mapping step (the [ID mapping post](/posts/id-mapping-multiomics) is about what goes wrong when there is one):
+airway's rows are Ensembl gene IDs. msigdbr gives each set member's Ensembl ID next to its symbol, so the sets can be built in Ensembl IDs directly, with no separate mapping step (the [ID mapping post](/posts/2026-12-20-id-mapping-multiomics) is about what goes wrong when there is one):
 
 ``` r
 library(msigdbr)
@@ -666,7 +666,7 @@ colSums(fdr_a < 0.05)
 Fig 6 has the same structure as the simulation, at a larger scale:
 
 - fry (mixed) calls all 50 sets. With 31% of genes DE, every Hallmark set contains DE genes, so the self-contained null is false everywhere. It is a correct answer to a question nobody asked.
-- ORA calls 33 sets, more than any other competitive method. With a DE list this long, it partly reflects which sets have genes that are easy to call. Across all 50 sets the link between ORA's p-value and the set's mean expression is weak (Spearman correlation 0.10), but it shows at the top. The DE rate rises with expression in these data, from 18% of the least expressed fifth of genes to 41% of the most expressed fifth, and the set ORA ranks first, EPITHELIAL\_MESENCHYMAL\_TRANSITION (p = 1.4e-19), has the highest mean expression of all 50 sets (6.9 log-CPM against a median gene of 3.8). fgsea gives it FDR 0.072. This is the background problem of the [metabolite enrichment post](/posts/metabolite-enrichment-background) in another form: what matters is not only which genes were measured but which could have been called.
+- ORA calls 33 sets, more than any other competitive method. With a DE list this long, it partly reflects which sets have genes that are easy to call. Across all 50 sets the link between ORA's p-value and the set's mean expression is weak (Spearman correlation 0.10), but it shows at the top. The DE rate rises with expression in these data, from 18% of the least expressed fifth of genes to 41% of the most expressed fifth, and the set ORA ranks first, EPITHELIAL\_MESENCHYMAL\_TRANSITION (p = 1.4e-19), has the highest mean expression of all 50 sets (6.9 log-CPM against a median gene of 3.8). fgsea gives it FDR 0.072. This is the background problem of the [metabolite enrichment post](/posts/2026-12-20-metabolite-enrichment-background) in another form: what matters is not only which genes were measured but which could have been called.
 - camera calls 1: when a third of the genome moves, few sets' mean t stands out from the rest by enough.
 - fgsea, fry, GSVA and ssGSEA call 14, 16, 15 and 21 sets. They overlap only in part, but they never disagree on the direction:
 

@@ -149,7 +149,7 @@ Fig 1 shows one gene. The cells of a donor spread widely, and the donor means di
 
 ### The common approach: test every cell
 
-Comparing conditions within a cell type is often done with the same tool used for markers: a Wilcoxon rank-sum test per gene with every cell as an observation (Seurat's `FindMarkers` default, scanpy's `rank_genes_groups(method = "wilcoxon")`). The function below does all genes at once with the normal approximation and tie correction; it is the one from the [clustering post](/posts/clustering-resolution-double-dipping), split in two so the ranks can be reused later. First the check against `wilcox.test()`:
+Comparing conditions within a cell type is often done with the same tool used for markers: a Wilcoxon rank-sum test per gene with every cell as an observation (Seurat's `FindMarkers` default, scanpy's `rank_genes_groups(method = "wilcoxon")`). The function below does all genes at once with the normal approximation and tie correction; it is the one from the [clustering post](/posts/2026-12-20-clustering-resolution-double-dipping), split in two so the ranks can be reused later. First the check against `wilcox.test()`:
 
 ``` r
 rank_rows <- function(L) {                             # ranks once per gene, plus the tie term
@@ -564,7 +564,7 @@ pr
     ## unpaired: ~ treat       0.332        172       0.433                 0
     ## paired: ~ donor + treat 0.150        373       0.940                16
 
-Both designs are valid (few false discoveries), but the unpaired one leaves the donor differences in the residual, so its estimated biological variation is 0.332 instead of 0.15, and it finds 172 of the true genes against 373 for the paired design. The same holds for pseudobulk: when each donor contributes cells to both conditions, the pseudobulk design should be `~ donor + condition`. (In a cell-level limma model the block would then be the sample, donor by condition, and donor goes in the design; blocking on donor in a paired design is what the "some blocks cross condition" question on the Bioconductor forum is about.) The [interaction-terms post](/posts/interaction-terms-difference-of-differences) has more on writing these designs.
+Both designs are valid (few false discoveries), but the unpaired one leaves the donor differences in the residual, so its estimated biological variation is 0.332 instead of 0.15, and it finds 172 of the true genes against 373 for the paired design. The same holds for pseudobulk: when each donor contributes cells to both conditions, the pseudobulk design should be `~ donor + condition`. (In a cell-level limma model the block would then be the sample, donor by condition, and donor goes in the design; blocking on donor in a paired design is what the "some blocks cross condition" question on the Bioconductor forum is about.) The [interaction-terms post](/posts/2026-12-20-interaction-terms-difference-of-differences) has more on writing these designs.
 
 ### Does it hold on real data?
 
