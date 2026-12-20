@@ -1,0 +1,469 @@
+---
+lng_pair: id_metabolomics_normalization_pqn
+title: "Normalizing metabolomics: total-ion, PQN or internal standards, judged on known dilutions"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["multi-omics", "metabolomics", "normalization", "pqn", "urine", "r"]
+img: ":metabolomics-normalization-pqn/sim-fc-1.png"
+date: 2026-03-18 09:00:00 -0600
+meta_modify_date: 2026-03-18 09:00:00 -0600
+meta_description: "Total-ion normalization invents changes when a few abundant metabolites truly change. PQN by hand, against median, internal standard and creatinine, scored on known dilutions."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+okabe <- c(total = "#E69F00", median = "#56B4E9", IS = "#009E73", PQN = "#0072B2", creatinine = "#D55E00")
+f2 <- function(x, d = 2) formatC(x, format = "f", digits = d)
+```
+
+### Introduction
+
+<!-- outline-start -->Two urine samples from the same person can differ five-fold in concentration because one was collected after a litre of water. Every metabolite in the dilute sample is lower, and none of that is biology. Normalization tries to estimate this dilution factor for each sample and divide it out; the default in many tools is to divide by the total signal, and that default breaks as soon as a few abundant metabolites truly change.<!-- outline-end --> The same problem appears in plasma, tissue extracts and cell pellets, where the sample-wise factor comes from how much material went into the tube and how much reached the detector, rather than from water intake.
+
+> If citrate doubles in one group, does dividing by the total make every other metabolite look lower? Is one internal standard enough? What does PQN actually compute?
+
+We will simulate a metabolome where we know each sample's dilution factor and which metabolites really change, and score four normalizations against that truth: total signal, median, a single internal standard and probabilistic quotient normalization (PQN, Dieterle et al. 2006), which we will write by hand. Then we take a public urine NMR dataset of cancer patients with and without muscle wasting, compare PQN with creatinine (the clinical way to correct urine for dilution), and plant known dilution factors and known changes in the real data to see which method gets them back.
+
+### Background
+
+We have $$n$$ samples and $$p$$ metabolites. $$c_{ij}$$ is the true concentration of metabolite $$j$$ in sample $$i$$ before any dilution, $$d_i$$ the dilution factor of sample $$i$$ and $$\varepsilon_{ij}$$ measurement noise. What we measure is
+
+$$
+x_{ij} = d_i \, c_{ij} \, \varepsilon_{ij} .
+$$
+
+A normalization produces an estimate $$\hat{d}_i$$ and reports $$x_{ij} / \hat{d}_i$$. Only ratios between samples matter, so $$\hat{d}_i$$ is right if it is proportional to $$d_i$$. The four estimates we compare are
+
+$$
+\hat{d}_i^{\,\mathrm{total}} = \sum_{j=1}^{p} x_{ij}, \qquad
+\hat{d}_i^{\,\mathrm{median}} = \mathrm{median}_j \, x_{ij}, \qquad
+\hat{d}_i^{\,\mathrm{IS}} = x_{i,s}, \qquad
+\hat{d}_i^{\,\mathrm{PQN}} = \mathrm{median}_j \, \frac{x_{ij}}{r_j} ,
+$$
+
+where $$x_{i,s}$$ is a standard compound $$s$$ added in the same amount to every sample, and $$r_j$$ is a reference spectrum: in Dieterle et al. the median of metabolite $$j$$ over all samples, after each sample has first been divided by its total.
+
+The total is right only if the total true concentration $$\sum_j c_{ij}$$ is the same in every sample:
+
+$$
+\hat{d}_i^{\,\mathrm{total}} \approx d_i \sum_{j} c_{ij} .
+$$
+
+If a few metabolites that make up a share $$s$$ of the total go up by a factor $$f$$ in one group, that group's total goes up by $$1 + s (f - 1)$$, and after dividing by it **every other metabolite** in that group drops by the same factor.
+
+#### Intuitive explanation of the probabilistic quotient
+
+PQN asks each metabolite separately "how much more concentrated is this sample than a typical sample?". That ratio is the quotient $$x_{ij} / r_j$$. For a metabolite that does not change biologically, the quotient is $$d_i$$ times noise. For a metabolite that does change, it is $$d_i$$ times the change. If only a small share of the metabolites change, the median of the quotients is still close to a quotient of an unchanged metabolite, so it estimates $$d_i$$ no matter how large the real changes are (how small the share must be, we will test). The total instead weighs metabolites by their abundance, so the few largest peaks decide it. The median of the raw intensities, $$\mathrm{median}_j \, x_{ij}$$, is in between: it is robust to a few changes, but it is the value of whichever metabolite happens to sit in the middle of the abundance range in that sample, so it is noisier than a median of many quotients. A spiked internal standard has neither problem, but it carries its own measurement error into every metabolite, and it only sees what happens to the sample after it was added. Several standards, chosen per metabolite (Sysi-Aho et al. 2007), reduce the first problem but not the second.
+
+### Simulating a metabolome with known dilutions
+
+40 samples in two groups of 20 and 100 metabolites whose typical levels span several orders of magnitude, as in a real profile. Each sample gets a random dilution factor (log-normal, so the most concentrated samples are several times the most dilute). The five most abundant metabolites are 2.5 times higher in group B; the other 95 do not change. Every sample also contains an internal standard, added at the same amount, which sees the same dilution and has its own measurement error.
+
+```{r sim}
+set.seed(318)
+n <- 40; p <- 100
+group <- factor(rep(c("A", "B"), each = n / 2))
+mu <- sort(rnorm(p, 4, 2), decreasing = TRUE)              # typical log level, most abundant first
+changed <- 1:5; fc <- 2.5                                  # the true group effect
+C <- exp(matrix(mu, n, p, byrow = TRUE) + matrix(rnorm(n * p, 0, 0.3), n, p))   # biological variation
+C[group == "B", changed] <- C[group == "B", changed] * fc
+d <- exp(rnorm(n, 0, 0.5))                                 # true dilution factor of each sample
+X <- d * C * exp(matrix(rnorm(n * p, 0, 0.1), n, p))       # measured = dilution x concentration x noise
+is_std <- 100 * d * exp(rnorm(n, 0, 0.15))                 # internal standard, about 15% measurement error
+dimnames(X) <- list(sprintf("S%02d", 1:n), sprintf("m%03d", 1:p))
+round(X[1:4, c(1:3, 50, 100)], 1)
+```
+
+How much of the total signal do the five changed metabolites carry, and how spread out are the dilutions?
+
+```{r sim-look}
+share_A <- mean(rowSums(C[group == "A", changed]) / rowSums(C[group == "A", ]))
+c(share_of_total_in_A = round(share_A, 2), dilution_max_over_min = round(max(d) / min(d), 1))
+```
+
+The five changed metabolites make up `r round(100 * share_A)`% of the signal in group A, about what creatinine alone contributes in urine, and the most concentrated sample is `r round(max(d) / min(d), 1)` times the most dilute.
+
+```{r sim-raw, echo=FALSE, fig.cap="fig 1: log2 intensity of all 100 metabolites in each sample before normalization; the box moves up and down with the sample's dilution factor", fig.height=3.8}
+raw_long <- data.frame(sample = factor(rep(rownames(X), p), levels = rownames(X)[order(d)]),
+                       group = rep(group, p), log2x = as.vector(log2(X)))
+ggplot(raw_long, aes(sample, log2x, fill = group)) + geom_boxplot(outlier.size = 0.4, size = 0.3) +
+  scale_fill_manual(values = c(A = "#999999", B = "#CC79A7")) +
+  labs(x = "sample, ordered by true dilution factor", y = "log2 intensity") +
+  theme_minimal(base_size = 12) + theme(axis.text.x = element_blank(), panel.grid.major.x = element_blank())
+```
+
+Fig 1 shows the problem: the whole profile of each sample rises with its dilution factor, and this sample-to-sample shift is larger than most biological differences we would hope to find.
+
+### The common approach: divide by the total
+
+Total-ion-current (TIC) or "sum" normalization divides each sample by the sum of all its features. Then we compare the groups metabolite by metabolite on the log2 scale with a Welch t-test and Benjamini–Hochberg (BH) adjusted p-values, as most pipelines do.
+
+```{r total}
+compare_groups <- function(X, f, group, changed) {
+  Y <- log2(X / f)                                         # divide sample i by its factor f[i]
+  lfc <- colMeans(Y[group == "B", ]) - colMeans(Y[group == "A", ])
+  padj <- p.adjust(apply(Y, 2, function(y) t.test(y ~ group)$p.value), "BH")
+  c(null_median_log2fc = median(lfc[-changed]), false_pos = sum(padj[-changed] < 0.05),
+    changed_log2fc = mean(lfc[changed]), true_pos = sum(padj[changed] < 0.05))
+}
+f_total <- rowSums(X)
+round(compare_groups(X, f_total, group, changed), 2)
+```
+
+The true log2 fold change of the five changed metabolites is `r f2(log2(fc))`; after total normalization it is estimated at `r f2(compare_groups(X, f_total, group, changed)["changed_log2fc"])`. Worse, the 95 metabolites that do not change have a median log2 fold change of `r f2(compare_groups(X, f_total, group, changed)["null_median_log2fc"])`, and `r compare_groups(X, f_total, group, changed)["false_pos"]` of the 95 are called significantly lower in group B. Every unchanged metabolite became a false positive.
+
+### Why it happens
+
+The total of a group-B sample contains the extra signal from the five metabolites that went up. From the equation in the background, the group-B total should be higher by $$1 + s(f-1)$$, so every other metabolite should drop by $$\log_2(1 + s(f-1))$$. We can compute this by hand from the share in group A and compare with what the t-tests saw:
+
+```{r why}
+predicted <- -log2(1 + share_A * (fc - 1))
+observed <- compare_groups(X, f_total, group, changed)["null_median_log2fc"]
+round(c(predicted = predicted, observed = unname(observed)), 3)
+```
+
+The prediction and the observed shift agree to within the noise. The size of the artefact depends only on how much of the signal the changed metabolites carry and how much they change, not on how many metabolites there are. A single metabolite such as glucose in a diabetic's urine can do this on its own.
+
+The estimated dilution factors tell the same story. Because only ratios matter, we compare $$\log_2 \hat{d}_i - \log_2 d_i$$ after removing its mean: the spread of that error says how noisy a method is, and its mean difference between the groups is the bias that turns into false positives.
+
+```{r score-factor}
+score_factor <- function(f, d, group) {
+  e <- log2(f) - log2(d); e <- e - mean(e)
+  c(error_sd = sd(e), group_bias = mean(e[group == "B"]) - mean(e[group == "A"]),
+    cor_log = cor(log(f), log(d)))
+}
+round(score_factor(f_total, d, group), 3)
+```
+
+The total still correlates with the true dilution (`r f2(score_factor(f_total, d, group)["cor_log"])` on the log scale), which is why the method looks reasonable on a scatter plot. But group B's factors are too high by `r f2(score_factor(f_total, d, group)["group_bias"])` on the log2 scale, a bias that lines up exactly with the comparison we care about.
+
+### Probabilistic quotient normalization, by hand
+
+#### Steps:
+
+##### 1. Divide each sample by its total
+
+This first step only puts the samples on a common scale so that a reference spectrum can be built. It is the same total normalization as above.
+
+```{r pqn-1}
+Xt <- X / rowSums(X)
+round(rowSums(Xt)[1:5], 3)
+```
+
+##### 2. Build the reference spectrum
+
+The reference is the median of each metabolite over all samples. With 40 samples, the median for a metabolite that changes in half of them sits between the two groups, which is fine: a constant offset in one metabolite's reference shifts only that metabolite's quotients.
+
+```{r pqn-2}
+ref <- apply(Xt, 2, median)
+round(head(ref, 6), 4)
+```
+
+##### 3. Compute the quotients
+
+Each metabolite of each sample is divided by the reference.
+
+```{r pqn-3}
+Q <- sweep(Xt, 2, ref, "/")
+round(Q[c(1, 21), 1:6], 2)
+```
+
+Sample S01 is in group A and S21 in group B. Single quotients are noisy, so here is the average log2 quotient of the five changed and the 95 unchanged metabolites in each group:
+
+```{r pqn-3b}
+lq <- log2(Q)
+round(rbind(changed = tapply(rowMeans(lq[, changed]), group, mean),
+            unchanged = tapply(rowMeans(lq[, -changed]), group, mean)), 2)
+```
+
+```{r pqn-3c, include=FALSE}
+gm <- function(cols, g) mean(rowMeans(lq[group == g, cols]))
+shift_null <- gm(-changed, "B") - gm(-changed, "A")
+shift_chg <- gm(changed, "B") - gm(changed, "A")
+```
+
+The unchanged metabolites are `r f2(-shift_null)` lower in group B than in group A on the log2 scale: that is the shift the total introduced, the same as in the t-tests above. The changed metabolites are only `r f2(shift_chg)` higher, which is the true `r f2(log2(fc))` minus that shift. Because the reference is a median over both groups, the two groups sit on either side of it.
+
+##### 4. Take the median quotient as the dilution factor
+
+```{r pqn-4}
+q_med <- apply(Q, 1, median)
+round(head(q_med), 3)
+```
+
+##### 5. Divide the total-normalized sample by its median quotient
+
+```{r pqn-5}
+X_pqn <- Xt / q_med
+f_pqn <- rowSums(X) * q_med                                # the overall factor each raw sample was divided by
+all.equal(X_pqn, X / f_pqn)
+```
+
+```{r quotients, echo=FALSE, fig.cap="fig 2: the quotients of one group-A and one group-B sample against the reference, on the log2 scale; the solid line is the sample's median quotient (its PQN factor), the dashed line the reference (quotient 1)", fig.height=3.8}
+qd <- data.frame(sample = rep(c("S01 (group A)", "S21 (group B)"), each = p),
+                 log2q = log2(c(Q[1, ], Q[21, ])), changed = rep(seq_len(p) %in% changed, 2))
+med_lines <- data.frame(sample = c("S01 (group A)", "S21 (group B)"), m = log2(q_med[c(1, 21)]))
+ggplot(qd, aes(log2q, fill = changed)) + geom_histogram(bins = 40, colour = "white", size = 0.2) +
+  geom_vline(data = med_lines, aes(xintercept = m), size = 0.8) +
+  geom_vline(data = med_lines, aes(xintercept = 0), linetype = "dashed") +
+  facet_wrap(~sample) + scale_fill_manual(values = c(`FALSE` = "#999999", `TRUE` = "#CC79A7"),
+                                          labels = c("unchanged", "changed in group B")) +
+  labs(x = "log2 quotient (total-normalized sample / reference)", y = "metabolites", fill = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+Fig 2 is the whole method in one picture. The group-A sample's quotients centre at `r f2(log2(q_med[1]))` and the group-B sample's at `r f2(log2(q_med[21]))`. The five changed metabolites (pink) sit to the left of the median in S01 and to the right in S21, because their reference lies between the groups, but five values out of 100 barely move a median. Dividing each sample by its median quotient puts the unchanged metabolites of both samples at the same level, which is all a normalization has to do.
+
+#### Is the first total normalization needed?
+
+Writing out steps 1, 4 and 5 shows that the total cancels: $$\frac{x_{ij}/T_i}{\mathrm{median}_j\left(\frac{x_{ij}/T_i}{r_j}\right)} = \frac{x_{ij}}{\mathrm{median}_j (x_{ij}/r_j)}$$, with $$T_i$$ the total of sample $$i$$. The total normalization matters only for building the reference, not for the final factor. A compact function that skips it in the last step gives the same answer:
+
+```{r pqn-fun}
+pqn_factor <- function(X) {
+  ref <- apply(X / rowSums(X), 2, median)                 # reference from total-normalized samples
+  apply(sweep(X, 2, ref, "/"), 1, median)                 # median quotient of the raw sample
+}
+all.equal(pqn_factor(X), f_pqn)
+```
+
+### Scoring the four methods on the simulation
+
+Now the median of the raw intensities and the internal standard, and all four scored against the truth: the error in the dilution factor, its group bias, and what the t-tests find.
+
+```{r score-all}
+factors <- list(total = f_total, median = apply(X, 1, median), IS = is_std, PQN = pqn_factor(X))
+res <- t(sapply(factors, function(f) c(score_factor(f, d, group), compare_groups(X, f, group, changed))))
+round(res, 3)
+```
+
+PQN recovers the dilution factors best (error SD `r f2(res["PQN", "error_sd"], 3)` on the log2 scale), with a small group bias of `r f2(res["PQN", "group_bias"], 3)` (five shifted quotients out of 100 nudge the median a little), no false positives among the 95 unchanged metabolites, and a fold change for the five changed ones of `r f2(res["PQN", "changed_log2fc"])` against the true `r f2(log2(fc))`. The median of raw intensities also has no false positives here but is noisier (`r f2(res["median", "error_sd"], 3)`), because it hangs on the few metabolites in the middle of each sample's abundance range. The internal standard has an error SD of `r f2(res["IS", "error_sd"], 3)`, which is its own 15% measurement error: every metabolite inherits it, so the tests become less precise even though they stay unbiased.
+
+```{r sim-fc, echo=FALSE, fig.cap="fig 3: estimated log2 fold change (B vs A) of every metabolite after each normalization; the 5 changed metabolites (pink) should be at 1.32 and the other 95 (grey) at 0", fig.height=4}
+fc_long <- do.call(rbind, lapply(names(factors), function(m) {
+  Y <- log2(X / factors[[m]])
+  data.frame(method = m, abundance_rank = seq_len(p), changed = seq_len(p) %in% changed,
+             log2fc = colMeans(Y[group == "B", ]) - colMeans(Y[group == "A", ]))
+}))
+fc_long$method <- factor(fc_long$method, levels = names(factors))
+ggplot(fc_long, aes(abundance_rank, log2fc, colour = changed)) +
+  geom_hline(yintercept = c(0, log2(fc)), linetype = "dashed", colour = "grey50") +
+  geom_point(size = 1.4) + facet_wrap(~method, nrow = 1) +
+  scale_colour_manual(values = c(`FALSE` = "#999999", `TRUE` = "#CC79A7"), labels = c("unchanged", "changed")) +
+  labs(x = "metabolite, ranked by abundance", y = "estimated log2 fold change", colour = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+In fig 3 the total-normalized panel has the whole cloud of unchanged metabolites pushed down to about `r f2(res["total", "null_median_log2fc"])`, and the real changes pulled down by the same amount. The other three panels are centred where they should be.
+
+#### When does PQN break?
+
+PQN assumes that most metabolites do not change, and the median is only safe if the changes do not all go the same way. Lets increase the share of metabolites that change in group B, choosing them at random this time rather than only the most abundant, in two ways: all of them go up 2.5-fold, or half go up and half go down by the same factor. For each share we run the simulation 50 times and record the group bias of each method's dilution factor.
+
+{% capture text-capture %}
+```{r breakdown}
+sim_once <- function(frac, direction, n = 40, p = 100, fc = 2.5) {
+  group <- factor(rep(c("A", "B"), each = n / 2))
+  mu <- rnorm(p, 4, 2)
+  ch <- sample(p, round(frac * p))
+  up <- if (direction == "all up") rep(TRUE, length(ch)) else seq_along(ch) %% 2 == 1
+  C <- exp(matrix(mu, n, p, byrow = TRUE) + matrix(rnorm(n * p, 0, 0.3), n, p))
+  C[group == "B", ch] <- sweep(C[group == "B", ch, drop = FALSE], 2, ifelse(up, fc, 1 / fc), "*")
+  d <- exp(rnorm(n, 0, 0.5))
+  X <- d * C * exp(matrix(rnorm(n * p, 0, 0.1), n, p))
+  is_std <- 100 * d * exp(rnorm(n, 0, 0.15))
+  f <- list(total = rowSums(X), median = apply(X, 1, median), IS = is_std, PQN = pqn_factor(X))
+  sapply(f, function(x) score_factor(x, d, group)["group_bias"])
+}
+set.seed(2006)
+fracs <- c(0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6)
+bias <- lapply(c("all up", "half up, half down"), function(dir) {
+  b <- t(sapply(fracs, function(fr) rowMeans(replicate(50, sim_once(fr, dir)))))
+  dimnames(b) <- list(paste0(100 * fracs, "%"), c("total", "median", "IS", "PQN"))
+  b
+})
+names(bias) <- c("all up", "half up, half down")
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-breakdown" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r breakdown-print}
+lapply(bias, round, 2)
+```
+
+```{r breakdown-fig, echo=FALSE, fig.cap="fig 4: average group bias of the estimated dilution factor (log2) as more metabolites change 2.5-fold in group B, all upwards (left) or half up and half down (right); the dotted line is the true log2 fold change", fig.height=3.8}
+bd <- do.call(rbind, lapply(names(bias), function(dir)
+  data.frame(direction = dir, share = rep(100 * fracs, 4),
+             method = factor(rep(colnames(bias[[dir]]), each = length(fracs)), levels = colnames(bias[[dir]])),
+             bias = as.vector(bias[[dir]]))))
+ggplot(bd, aes(share, bias, colour = method)) +
+  geom_hline(yintercept = 0, linetype = "dashed") + geom_hline(yintercept = log2(2.5), linetype = "dotted") +
+  geom_line(size = 1) + geom_point(size = 2) + facet_wrap(~direction) + scale_colour_manual(values = okabe) +
+  labs(x = "metabolites that change in group B (%)", y = "group bias in log2 dilution factor", colour = NULL) +
+  theme_minimal(base_size = 12)
+```
+
+```{r breakdown-inline, include=FALSE}
+bu <- bias[["all up"]]; bb <- bias[["half up, half down"]]
+```
+
+When the changes all go up, no method that looks at the metabolites is safe (fig 4, left). PQN is better than the total at every share, but its bias grows steadily: `r f2(bu["10%", "PQN"])` on the log2 scale with 10% of metabolites changing, `r f2(bu["30%", "PQN"])` at 30% and `r f2(bu["50%", "PQN"])` at half, which is `r round(100 * bu["50%", "PQN"] / log2(2.5))`% of the true effect. A median is robust to a few outliers, but each shifted quotient on one side moves the middle of the rest a little. When the changes are balanced (fig 4, right), the median and PQN stay within `r f2(max(abs(bb[, c("median", "PQN")])))` of zero up to 60%, while the total still wanders (up to `r f2(max(abs(bb[, "total"])))`) because which metabolites happen to be abundant decides which way it tips. Only the internal standard, which does not look at the metabolites at all, is unbiased in both. For a targeted panel of a few dozen metabolites chosen because they relate to the disease, a large one-directional change is not far-fetched, and that is where a spiked standard or a biological reference earns its place.
+
+### Does it hold on real data?
+
+The urine NMR dataset of Eisner et al. (2011) has 63 metabolite concentrations (in µM) for 77 cancer patients, 47 with cachexia (muscle wasting) and 30 without. It is the standard example of the MetaboAnalyst tutorials (Xia & Wishart 2011); we use the copy of `human_cachexia.csv` kept in the Metabolomics Workbench MetENP repository on GitHub, at a fixed commit.
+
+```{r real-load}
+f <- "data/human_cachexia.csv"
+if (!file.exists(f)) download.file(paste0("https://raw.githubusercontent.com/metabolomicsworkbench/MetENP/",
+  "0766bfe5d9a3a66507ba8eaeb674a4e73e2d1287/inst/extdata/human_cachexia.csv"), f)
+cx <- read.csv(f, check.names = FALSE)
+R <- as.matrix(cx[, -(1:2)]); rownames(R) <- cx[["Patient ID"]]
+grp <- factor(cx[["Muscle loss"]], levels = c("control", "cachexic"))
+c(dim(R), missing = sum(is.na(R)))
+table(grp)
+```
+
+```{r real-share}
+share <- sort(colMeans(R / rowSums(R)), decreasing = TRUE)
+round(head(share, 5), 3)
+round(quantile(rowSums(R), c(0, 0.5, 1)))
+```
+
+Creatinine alone is `r round(100 * share["Creatinine"])`% of the summed concentration, and hippurate and citrate another `r round(100 * (share["Hippurate"] + share["Citrate"]))`%, so a total normalization here is mostly a creatinine normalization. The summed concentration varies `r round(max(rowSums(R)) / min(rowSums(R)))`-fold between samples, most of it from how concentrated the urine was. These concentrations were already computed against a reference compound added to each NMR tube; that corrects the instrument, but it was added after collection, so it knows nothing about how dilute the urine was. There is no internal standard for dilution in urine; the clinical answer is creatinine, which the kidneys excrete at a roughly steady rate. Warrack et al. (2009) compared creatinine, total and other normalizations on urine; here we can test them against planted answers.
+
+#### Creatinine, total and PQN on the cachexia data
+
+```{r real-factors}
+rf <- list(creatinine = R[, "Creatinine"], total = rowSums(R), PQN = pqn_factor(R))
+round(cor(log(sapply(rf, identity))), 3)
+```
+
+All three estimates agree closely (correlations of `r f2(min(cor(log(sapply(rf, identity)))))` or more on the log scale). Muscle wasting could lower creatinine excretion, which would make creatinine a biased reference in exactly this comparison. If so, the ratio of the PQN factor to creatinine would be higher in the cachexic group:
+
+```{r real-crea-bias}
+ratio <- log2(rf$PQN / rf$creatinine)
+round(tapply(ratio, grp, median), 3)
+wilcox.test(ratio ~ grp, exact = FALSE)$p.value
+```
+
+It is not: the medians differ by `r f2(abs(diff(tapply(ratio, grp, median))))` on the log2 scale (p = `r f2(wilcox.test(ratio ~ grp, exact = FALSE)$p.value)`). In this cohort, creatinine is not a biased reference for the cachexia comparison.
+
+```{r real-scatter, echo=FALSE, fig.cap="fig 5: cachexia urine data, dilution factor estimated by PQN against creatinine and against the total, log2 scale (each centred on its median); the dashed line is equality", fig.height=4}
+centre <- function(v) log2(v) - median(log2(v))
+sd_long <- rbind(data.frame(other = "creatinine", x = centre(rf$creatinine), y = centre(rf$PQN), grp = grp),
+                 data.frame(other = "total", x = centre(rf$total), y = centre(rf$PQN), grp = grp))
+ggplot(sd_long, aes(x, y, colour = grp)) + geom_abline(linetype = "dashed") + geom_point(size = 1.8, alpha = 0.8) +
+  facet_wrap(~other, labeller = labeller(other = function(x) paste("PQN vs", x))) +
+  scale_colour_manual(values = c(control = "#999999", cachexic = "#CC79A7")) +
+  labs(x = "log2 factor (creatinine or total)", y = "log2 factor (PQN)", colour = NULL) +
+  coord_equal() + theme_minimal(base_size = 12)
+```
+
+How much does the choice matter for the group comparison? Here is the number of metabolites that differ between cachexic and control patients (Welch t-test on log2 values, BH-adjusted p < 0.05) without normalization and with each method. Creatinine is left out of the tests: after dividing by itself it is the same in every sample.
+
+```{r real-tests}
+n_sig <- function(R, f, grp) {
+  Y <- log2(R[, colnames(R) != "Creatinine"] / f)
+  sum(p.adjust(apply(Y, 2, function(y) t.test(y ~ grp)$p.value), "BH") < 0.05)
+}
+sig <- sapply(c(list(none = rep(1, nrow(R))), rf), function(f) n_sig(R, f, grp))
+sig
+round(tapply(log2(rf$PQN), grp, median), 2)
+```
+
+Without normalization, `r sig["none"]` of the 62 metabolites differ, because the cachexic patients' urine is on average more concentrated (their median PQN factor is `r f2(2^diff(tapply(log2(rf$PQN), grp, median)))` times that of the controls). After normalization almost nothing is left (`r sig["creatinine"]` with creatinine, `r sig["total"]` with the total and `r sig["PQN"]` with PQN). The three methods agree on this dataset, which does not tell us which is right. For that we need known answers.
+
+#### Planting known dilutions and known changes
+
+We take only the 30 control patients, so that there is no real group effect, split them at random into two fake groups of 15, multiply each sample by a known random dilution factor, and in the second fake group plant a real change in one of two ways:
+
+- **abundant up:** hippurate, citrate and glycine (about a quarter of the signal) are tripled, the case that should break the total;
+- **creatinine down:** creatinine is halved, as muscle loss might do, which should break creatinine normalization.
+
+We repeat this 200 times. For each method we score how well it recovers the planted factor (the factor estimated after planting divided by the factor estimated on the untouched data should equal the planted one) and how many of the untouched metabolites come out significant.
+
+{% capture text-capture %}
+```{r plant}
+methods_real <- function(R) list(creatinine = R[, "Creatinine"], total = rowSums(R), PQN = pqn_factor(R))
+plant_once <- function(R0, scenario) {
+  n0 <- nrow(R0)
+  g <- factor(sample(rep(c("A", "B"), length.out = n0)))
+  a <- exp(rnorm(n0, 0, 0.5))                              # planted dilution factors
+  Rp <- R0 * a
+  touched <- if (scenario == "abundant up") c("Hippurate", "Citrate", "Glycine") else "Creatinine"
+  Rp[g == "B", touched] <- Rp[g == "B", touched] * if (scenario == "abundant up") 3 else 0.5
+  before <- methods_real(R0); after <- methods_real(Rp)
+  keep <- setdiff(colnames(R0), c(touched, "Creatinine"))   # creatinine/creatinine is constant
+  sapply(names(after), function(m) {
+    e <- log2(after[[m]]) - log2(before[[m]]) - log2(a); e <- e - mean(e)
+    Y <- log2(Rp[, keep] / after[[m]])
+    padj <- p.adjust(apply(Y, 2, function(y) t.test(y ~ g)$p.value), "BH")
+    c(error_sd = sd(e), group_bias = mean(e[g == "B"]) - mean(e[g == "A"]), false_pos = sum(padj < 0.05))
+  })
+}
+R0 <- R[grp == "control", ]
+set.seed(77)
+planted <- lapply(c("abundant up", "creatinine down"), function(s) {
+  reps <- replicate(200, plant_once(R0, s))
+  m <- apply(reps, c(1, 2), mean)
+  data.frame(scenario = s, method = colnames(m), round(t(m), 3), row.names = NULL)
+})
+planted <- do.call(rbind, planted)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-plant" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+First the easy case, a pure dilution with no change in composition. Every method is a scale-free summary of the sample, so all three should give back the planted factors exactly:
+
+```{r plant-pure}
+set.seed(1)
+a <- exp(rnorm(nrow(R0), 0, 0.5))
+pure <- sapply(names(methods_real(R0)), function(m) {
+  ratio <- methods_real(R0 * a)[[m]] / methods_real(R0)[[m]]
+  sd(log2(ratio) - log2(a))
+})
+round(pure, 12)
+```
+
+All three recover a pure dilution exactly, PQN included: its reference is built from total-normalized samples, and total normalization removes a pure dilution, so the reference does not change. A dilution series alone therefore cannot tell the methods apart: every method recovers it. What separates them is a real change in composition on top of the dilution.
+
+```{r plant-print}
+planted
+```
+
+```{r plant-fig, echo=FALSE, fig.cap="fig 6: planted dilutions and changes in the 30 control urine samples (200 random splits); top, unchanged metabolites called significant (of 59 or 62; creatinine is not tested); bottom, group bias of the recovered dilution factor (log2)", fig.height=3.8}
+pl <- rbind(data.frame(planted[, c("scenario", "method")], metric = "group bias (log2)", value = planted$group_bias),
+            data.frame(planted[, c("scenario", "method")], metric = "false positives", value = planted$false_pos))
+pl$method <- factor(pl$method, levels = c("total", "creatinine", "PQN"))
+ggplot(pl, aes(method, value, fill = method)) + geom_col(width = 0.7) + geom_hline(yintercept = 0) +
+  facet_grid(metric ~ scenario, scales = "free_y") + scale_fill_manual(values = okabe, guide = "none") +
+  labs(x = NULL, y = NULL) + theme_minimal(base_size = 12)
+```
+
+```{r plant-inline, include=FALSE}
+pv <- function(s, m, col) planted[planted$scenario == s & planted$method == m, col]
+```
+
+With hippurate, citrate and glycine tripled, the total over-estimates group B's dilution by `r f2(pv("abundant up", "total", "group_bias"))` on the log2 scale and calls on average `r round(pv("abundant up", "total", "false_pos"), 1)` of the 59 untouched metabolites significant, while creatinine and PQN stay at `r f2(pv("abundant up", "creatinine", "false_pos"))` and `r f2(pv("abundant up", "PQN", "false_pos"))` (fig 6). With creatinine halved, creatinine normalization is the one that fails: a group bias of `r f2(pv("creatinine down", "creatinine", "group_bias"))` and `r round(pv("creatinine down", "creatinine", "false_pos"), 1)` of 62 metabolites falsely called. Because creatinine is `r round(100 * share["Creatinine"])`% of the total, the total is dragged along with it (a bias of `r f2(pv("creatinine down", "total", "group_bias"))` and `r round(pv("creatinine down", "total", "false_pos"), 1)` false positives on average). PQN is the only method that holds in both scenarios, with an error SD of `r f2(max(planted$error_sd[planted$method == "PQN"]), 3)` or less: one or three of 63 metabolites changing barely moves a median.
+
+### Conclusion
+
+A sample-wise dilution factor is easy to remove when the composition of the samples is the same, and every method does it. The methods differ when some metabolites really change. Dividing by the total turns a change in a few abundant metabolites into an equal and opposite change in all the others, of size $$\log_2(1 + s(f-1))$$; in the simulation that made all 95 unchanged metabolites significant. PQN takes the median of per-metabolite quotients against a reference spectrum; it was nearly unbiased when a few metabolites changed, stayed unbiased with many changes as long as they went both ways, and drifted steadily when a large share all went the same way. A single internal standard is unbiased but passes its own measurement error to every metabolite, and in urine it cannot see dilution at all; creatinine, the clinical reference, worked on the cachexia data but fails as soon as creatinine itself changes. On Monday: use PQN for untargeted profiles and biofluids, report the factors and check whether they differ between groups (a large difference is a finding in itself, as the cachexic patients' more concentrated urine was here), and when a few dominant peaks or a single reference metabolite are suspect, rerun without them. If drift across the run is the problem rather than dilution, that is a different correction (see [signal drift and pooled QCs](/posts/metabolomics-signal-drift-qc-correction)), and it should come before this one.
+
+| Method | Estimate of the dilution | Assumes | Fails when |
+|---|---|---|---|
+| total (TIC, sum) | sum of all features | total true concentration is the same in every sample | a few abundant metabolites change (glucose, citrate, a drug) |
+| median | median feature intensity | the middle of the profile does not change | many changes; noisier with few features |
+| internal standard | one spiked compound | the sample-wise factor arises after spiking | dilution before collection (urine); its own measurement error goes into every feature |
+| creatinine | one endogenous metabolite | creatinine excretion is constant | creatinine itself differs (muscle mass, kidney function) |
+| PQN | median quotient against a reference spectrum | most features do not change, and changes go both ways | many features change in the same direction (small targeted panels) |
+
+### References:
+
+- Dieterle F, Ross A, Schlotterbeck G, Senn H. 2006. Probabilistic quotient normalization as robust method to account for dilution of complex biological mixtures. Application in 1H NMR metabonomics. Analytical Chemistry 78:4281–4290. <https://doi.org/10.1021/ac051632c>
+- Eisner R, Stretch C, Eastman T, et al. 2011. Learning to predict cancer-associated skeletal muscle wasting from 1H-NMR profiles of urinary metabolites. Metabolomics 7:25–34. <https://doi.org/10.1007/s11306-010-0232-9>
+- Xia J, Wishart DS. 2011. Web-based inference of biological patterns, functions and pathways from metabolomic data using MetaboAnalyst. Nature Protocols 6:743–760. <https://doi.org/10.1038/nprot.2011.319> (data file: <https://github.com/metabolomicsworkbench/MetENP>)
+- Warrack BM, Hnatyshyn S, Ott KH, et al. 2009. Normalization strategies for metabonomic analysis of urine samples. Journal of Chromatography B 877:547–552. <https://doi.org/10.1016/j.jchromb.2009.01.007>
+- Sysi-Aho M, Katajamaa M, Yetukuri L, Orešič M. 2007. Normalization method for metabolomics data using optimal selection of multiple internal standards. BMC Bioinformatics 8:93. <https://doi.org/10.1186/1471-2105-8-93>
+- Benjamini Y, Hochberg Y. 1995. Controlling the false discovery rate: a practical and powerful approach to multiple testing. Journal of the Royal Statistical Society B 57:289–300. <https://doi.org/10.1111/j.2517-6161.1995.tb02031.x>

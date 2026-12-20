@@ -1,0 +1,642 @@
+---
+lng_pair: id_pseudoreplication_pseudobulk_replicates
+title: "Replicates are not all equal: technical replicates, paired samples and pseudobulk"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["single-cell", "rna-seq", "differential expression", "pseudobulk", "mixed models", "edger", "limma", "r"]
+img: ":pseudoreplication-pseudobulk-replicates/fpr-sweep-1.png"
+date: 2026-12-12 09:00:00 -0600
+meta_modify_date: 2026-12-12 09:00:00 -0600
+meta_description: "Testing cells instead of donors finds hundreds of DE genes where there are none. Why, by how much, and how pseudobulk, mixed models and pairing fix it."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+theme_set(theme_bw(base_size = 12))
+pct <- function(v, d = 0) paste0(formatC(100 * v, format = "f", digits = d), "%")
+big <- function(v) format(v, big.mark = ",")
+okabe <- c("#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#999999", "#000000")
+```
+
+### Introduction
+
+<!-- outline-start -->A single-cell experiment with four patients and four controls has eight replicates, not 8,000. Testing every cell as if it were an independent sample, which is what the default marker test does when we compare conditions, treats the differences between people as if they were the treatment, and the p-values come out far too small. The same mistake turns up in bulk RNA-seq when technical replicates are counted as samples, and its mirror image, ignoring that samples are paired, throws power away.<!-- outline-end --> The forum questions are all versions of one question: what is my replicate?
+
+> I have 3 donors per condition and 20,000 cells. Wilcoxon gives me 2,000 DE genes and pseudobulk gives me 12. Which one is right?
+
+> Should I sum my technical replicates, or put them in the model as samples?
+
+> My control and treated samples come from the same donors. Do I block on donor, use `duplicateCorrelation()`, or neither?
+
+We will simulate cells nested in donors nested in conditions, with real donor-to-donor variation and no effect of condition at all, and count how many genes each test calls. Then we work out by hand why testing cells fails and predict how badly, fix it three ways (pseudobulk, a mixed model, and limma's `duplicateCorrelation()`), and look at the two bulk cases: technical replicates and paired samples. We finish on the Kang et al. (2018) interferon-beta PBMC data, where splitting the control donors into two made-up groups gives a comparison with no true effect.
+
+### Background
+
+Take one gene, and write $$y_{dk}$$ for its (log-normalized) expression in cell $$k$$ of donor $$d$$. There are $$n$$ donors in each of two conditions and $$m$$ cells per donor. The simplest model that has donors in it is
+
+$$
+y_{dk} = \mu + \beta x_d + u_d + \varepsilon_{dk}, \qquad u_d \sim N(0, \sigma_u^2), \qquad \varepsilon_{dk} \sim N(0, \sigma_\varepsilon^2)
+$$
+
+where $$x_d$$ is 1 for treated donors and 0 for controls, $$\beta$$ is the effect we want to test, $$u_d$$ is how far donor $$d$$ sits from the average donor (genetics, age, how the sample was handled), and $$\varepsilon_{dk}$$ is the cell-to-cell noise. Two cells from the same donor share $$u_d$$, so they are correlated. The correlation between them is the intraclass correlation
+
+$$
+\rho = \frac{\sigma_u^2}{\sigma_u^2 + \sigma_\varepsilon^2}
+$$
+
+The difference between the condition means, $$\bar{y}_{1} - \bar{y}_{0}$$, has variance
+
+$$
+\mathrm{Var}(\bar{y}_{1} - \bar{y}_{0}) = \frac{2}{n}\left(\sigma_u^2 + \frac{\sigma_\varepsilon^2}{m}\right)
+$$
+
+A test that treats all $$nm$$ cells per condition as independent uses $$2(\sigma_u^2 + \sigma_\varepsilon^2)/(nm)$$ instead. The ratio of the two is
+
+$$
+\mathrm{DE} = \frac{m\,\sigma_u^2 + \sigma_\varepsilon^2}{\sigma_u^2 + \sigma_\varepsilon^2} = 1 + (m - 1)\rho
+$$
+
+the design effect from survey sampling (Kish 1965). The per-cell test statistic is too large by a factor of $$\sqrt{\mathrm{DE}}$$, so under no true effect a test at level $$\alpha$$ rejects with probability
+
+$$
+\mathrm{FPR} \approx 2\,\Phi\!\left(-\frac{z_{1-\alpha/2}}{\sqrt{1 + (m-1)\rho}}\right)
+$$
+
+with $$\Phi$$ the standard normal distribution function and $$z_{1-\alpha/2} = 1.96$$ for $$\alpha = 0.05$$.
+
+#### Intuitive explanation of the design effect
+
+Each donor is one draw of $$u_d$$. Sequencing more of that donor's cells tells us that donor's mean more precisely, but it does not give us another donor. With $$\rho = 0.02$$, a small correlation, and 250 cells per donor, $$\mathrm{DE} = 1 + 249 \times 0.02 \approx 6$$: the 250 cells carry about as much information about the condition as 42 independent cells would, and the per-cell test acts as if it had all 250. Worse, the design effect grows with $$m$$. A per-cell test gets more wrong the more cells we sequence, while the honest answer stays capped by the number of donors. Hurlbert (1984) called this pseudoreplication; Lazic (2010) showed how common it is in neuroscience, where cells, slices and animals are nested the same way.
+
+### Simulating cells nested in donors
+
+2,000 genes in 8 donors, 4 control and 4 treated, with 250 cells each. Every gene has its own donor-to-donor spread: donor effects on the log scale are normal with a standard deviation that varies by gene around 0.25 (so a typical donor is between 0.78 and 1.28 times the gene's average). On top of that each cell gets a sequencing depth (log-normal, standard deviation 0.4) and the counts are negative binomial with size 10. Condition does nothing.
+
+{% capture text-capture %}
+```{r sim-fun}
+sim_cells <- function(G = 2000, donors_per_group = 4, cells = 250, donor_sd = 0.25,
+                      n_de = 0, lfc = 0.5, seed = 1) {
+  set.seed(seed)
+  base <- exp(rnorm(G, -1, 1.5))                       # mean count of each gene at typical depth
+  nd <- 2 * donors_per_group
+  donor <- factor(rep(sprintf("d%d", 1:nd), each = cells))
+  cond <- factor(rep(rep(c("ctrl", "trt"), each = donors_per_group), each = cells))
+  sd_g <- donor_sd * rgamma(G, shape = 4, rate = 4)    # each gene has its own donor spread
+  M <- base * exp(matrix(rnorm(G * nd, 0, sd_g), G, nd))   # gene x donor means
+  is_de <- rep(FALSE, G)
+  if (n_de > 0) {                                      # optional true effects, up or down
+    is_de[sample(G, n_de)] <- TRUE
+    trt <- (donors_per_group + 1):nd
+    M[is_de, trt] <- M[is_de, trt] * exp(sample(c(-1, 1), n_de, TRUE) * lfc)
+  }
+  depth <- exp(rnorm(length(donor), 0, 0.4))           # each cell's sequencing depth
+  mu <- M[, as.integer(donor)] * rep(depth, each = G)
+  X <- matrix(rnbinom(length(mu), mu = mu, size = 10), G)
+  dimnames(X) <- list(sprintf("g%04d", 1:G), sprintf("cell%04d", seq_along(donor)))
+  list(X = Matrix::Matrix(X, sparse = TRUE), donor = donor, cond = cond, is_de = is_de, sd_g = sd_g)
+}
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-sim-fun" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r sim-look}
+library(Matrix)
+sim <- sim_cells()
+X <- sim$X; donor <- sim$donor; cond <- sim$cond
+keep <- rowMeans(X > 0) >= 0.05                        # genes detected in at least 5% of cells
+X <- X[keep, ]
+list(genes_x_cells = dim(X), cells = table(donor, cond),
+     donor_sd_across_genes = round(quantile(sim$sd_g[keep], c(0.1, 0.5, 0.9)), 2))
+```
+
+We keep the `r big(nrow(X))` genes seen in at least 5% of cells. The same log-normalization as Seurat and scanpy (counts per 10,000, then `log1p`):
+
+```{r lognorm}
+lognorm <- function(X) {
+  L <- X %*% Diagonal(x = 1e4 / colSums(X))
+  L@x <- log1p(L@x)
+  dimnames(L) <- dimnames(X)
+  L
+}
+L <- as.matrix(lognorm(X))
+round(L[1:4, 1:6], 2)
+```
+
+```{r one-gene, include=FALSE}
+icc_quick <- apply(L, 1, function(v) { mm <- tapply(v, donor, mean); var(mm) / var(v) })
+show_g <- names(which.max(ifelse(rowMeans(L > 0) > 0.95 & icc_quick < quantile(icc_quick, 0.9), icc_quick, 0)))
+```
+
+```{r donor-fig, echo=FALSE, fig.cap="fig 1: one simulated gene with no condition effect; each column is a donor's 250 cells, the black diamond is the donor mean", fig.height=4}
+gd <- data.frame(donor = donor, cond = cond, y = L[show_g, ])
+gm <- aggregate(y ~ donor + cond, gd, mean)
+ggplot(gd, aes(donor, y, colour = cond)) +
+  geom_jitter(width = 0.25, height = 0, size = 0.6, alpha = 0.4) +
+  geom_point(data = gm, colour = "black", shape = 18, size = 4) +
+  scale_colour_manual(values = okabe[c(5, 6)], name = NULL) +
+  guides(colour = guide_legend(override.aes = list(size = 3, alpha = 1))) +
+  labs(x = NULL, y = paste0("log-normalized expression of ", show_g))
+```
+
+Fig 1 shows one gene. The cells of a donor spread widely, and the donor means differ from each other by more than the noise in 250 cells would explain. That extra spread is $$\sigma_u^2$$. It is the same in both conditions, so any difference between the conditions comes from which donors happened to be in which group.
+
+### The common approach: test every cell
+
+Comparing conditions within a cell type is often done with the same tool used for markers: a Wilcoxon rank-sum test per gene with every cell as an observation (Seurat's `FindMarkers` default, scanpy's `rank_genes_groups(method = "wilcoxon")`). The function below does all genes at once with the normal approximation and tie correction; it is the one from the [clustering post](/posts/clustering-resolution-double-dipping), split in two so the ranks can be reused later. First the check against `wilcox.test()`:
+
+```{r wilcox-fun}
+rank_rows <- function(L) {                             # ranks once per gene, plus the tie term
+  R <- matrixStats::rowRanks(L, ties.method = "average")
+  list(R = R, ties = apply(R, 1, function(r) { t <- tabulate(match(r, unique(r))); sum(t^3 - t) }))
+}
+wilcox_from_ranks <- function(rk, grp) {               # grp: TRUE for the cells of one group
+  n <- length(grp); n1 <- sum(grp); n2 <- n - n1
+  W <- rowSums(rk$R[, grp, drop = FALSE]) - n1 * (n1 + 1) / 2
+  sigma <- sqrt(n1 * n2 / 12 * ((n + 1) - rk$ties / (n * (n - 1))))
+  z <- (W - n1 * n2 / 2 - sign(W - n1 * n2 / 2) * 0.5) / sigma
+  2 * pnorm(-abs(z))
+}
+rk <- rank_rows(L)
+p_cell <- wilcox_from_ranks(rk, cond == "trt")
+builtin <- sapply(1:3, function(i) wilcox.test(L[i, cond == "trt"], L[i, cond == "ctrl"], exact = FALSE)$p.value)
+all.equal(unname(p_cell[1:3]), builtin)
+```
+
+```{r cell-result}
+calls <- function(p) c(p_below_0.05 = round(mean(p < 0.05), 3), DE_at_5pct_FDR = sum(p.adjust(p, "BH") < 0.05))
+calls(p_cell)
+```
+
+No gene has a condition effect, and `r pct(mean(p_cell < 0.05))` of them have p < 0.05 instead of 5%. After Benjamini-Hochberg correction `r big(sum(p.adjust(p_cell, "BH") < 0.05))` genes are "differentially expressed" at 5% FDR, every one of them a false discovery.
+
+### Why it happens: the design effect, by hand
+
+The formula says the per-cell statistic is inflated by $$\sqrt{1 + (m-1)\rho}$$, with a different $$\rho$$ for every gene. We can estimate $$\rho$$ per gene from a one-way ANOVA of cells on donors (within condition), as in the [one-way ANOVA post](/posts/2021-06-14-OneWay-ANOVA). With $$m$$ cells per donor the expected mean squares are $$E[\mathrm{MS}_{\text{donor}}] = \sigma_\varepsilon^2 + m\,\sigma_u^2$$ and $$E[\mathrm{MS}_{\text{within}}] = \sigma_\varepsilon^2$$, so
+
+$$
+\hat\sigma_u^2 = \frac{\mathrm{MS}_{\text{donor}} - \mathrm{MS}_{\text{within}}}{m}, \qquad \hat\rho = \frac{\hat\sigma_u^2}{\hat\sigma_u^2 + \mathrm{MS}_{\text{within}}}
+$$
+
+```{r icc}
+m <- 250
+icc_one <- function(v) {
+  a <- anova(lm(v ~ cond + donor))                     # donors nested in condition
+  s2u <- max(0, (a["donor", "Mean Sq"] - a["Residuals", "Mean Sq"]) / m)
+  s2u / (s2u + a["Residuals", "Mean Sq"])
+}
+icc <- apply(L, 1, icc_one)
+design_effect <- 1 + (m - 1) * icc
+round(rbind(icc = quantile(icc, c(0.1, 0.25, 0.5, 0.75, 0.9)),
+            design_effect = quantile(design_effect, c(0.1, 0.25, 0.5, 0.75, 0.9))), 3)
+```
+
+The median gene has $$\hat\rho$$ = `r round(median(icc), 3)`, which looks negligible, but with 250 cells it gives a design effect of `r round(median(design_effect), 1)`. Now the check. For a per-cell t-test, $$E[t^2] \approx \mathrm{DE}$$ under no effect, so the mean of $$t^2$$ over genes should match the mean design effect, and the false positive rate should match the formula:
+
+```{r by-hand-check}
+t_cell <- apply(L, 1, function(v) t.test(v[cond == "trt"], v[cond == "ctrl"], var.equal = TRUE)$statistic)
+c(mean_t_squared = mean(t_cell^2), mean_design_effect = mean(design_effect),
+  FPR_predicted = mean(2 * pnorm(-1.96 / sqrt(design_effect))),
+  FPR_cell_t_test = mean(2 * pt(-abs(t_cell), df = ncol(L) - 2) < 0.05), FPR_cell_wilcoxon = mean(p_cell < 0.05))
+```
+
+The by-hand prediction, `r pct(mean(2 * pnorm(-1.96 / sqrt(design_effect))))`, is close to what the per-cell t-test (`r pct(mean(2 * pt(-abs(t_cell), df = ncol(L) - 2) < 0.05))`) and Wilcoxon (`r pct(mean(p_cell < 0.05))`) actually do. The Wilcoxon test works on ranks, so its design effect is that of the ranks, not of the values, but the idea is the same. Nothing in this is specific to the test: any test whose unit is the cell has this problem.
+
+The formula also says what happens as we sequence more cells: the design effect grows with $$m$$. Lets check by simulating the same 8 donors with 10 to 1,000 cells each, twice per setting, and comparing the per-cell Wilcoxon with a test on donors (the pseudobulk test built in the next section) and with the curve predicted from the $$\hat\rho$$ values above.
+
+{% capture text-capture %}
+```{r sweep}
+library(edgeR)
+pseudobulk_ql <- function(X, donor, donor_group) {     # sum counts per donor, then edgeR quasi-likelihood
+  pb <- as.matrix(X %*% t(fac2sparse(donor)))
+  y <- normLibSizes(DGEList(pb))
+  fit <- glmQLFit(y, model.matrix(~ donor_group[colnames(pb)]))
+  glmQLFTest(fit, coef = 2)$table$PValue
+}
+f_sweep <- "data/pseudoreplication-pseudobulk-replicates_sweep.rds"
+if (!file.exists(f_sweep)) {
+  grid <- expand.grid(cells = c(10, 25, 50, 100, 250, 500, 1000), rep = 1:2)
+  sweep <- do.call(rbind, lapply(seq_len(nrow(grid)), function(i) {
+    s <- sim_cells(G = 1000, cells = grid$cells[i], seed = 100 * grid$rep[i] + grid$cells[i])
+    k <- rowMeans(s$X > 0) >= 0.05
+    dg <- setNames(rep(c("ctrl", "trt"), each = 4), levels(s$donor))
+    p_c <- wilcox_from_ranks(rank_rows(as.matrix(lognorm(s$X[k, ]))), s$cond == "trt")
+    p_p <- pseudobulk_ql(s$X[k, ], s$donor, factor(dg))
+    data.frame(cells = grid$cells[i], rep = grid$rep[i], genes = sum(k),
+               `per-cell Wilcoxon` = mean(p_c < 0.05), `pseudobulk edgeR` = mean(p_p < 0.05), check.names = FALSE)
+  }))
+  saveRDS(sweep, f_sweep)
+}
+sweep <- readRDS(f_sweep)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-sweep" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r sweep-show}
+aggregate(cbind(`per-cell Wilcoxon`, `pseudobulk edgeR`) ~ cells, sweep, function(v) round(mean(v), 3))
+```
+
+```{r fpr-sweep, echo=FALSE, fig.cap="fig 2: share of null genes with p < 0.05 as the number of cells per donor grows (8 donors, no true effect); points are simulations, the dashed line is the design-effect prediction", fig.height=4}
+mm <- 10^seq(1, 3, length.out = 60)
+pred <- data.frame(cells = mm, fpr = sapply(mm, function(k) mean(2 * pnorm(-1.96 / sqrt(1 + (k - 1) * icc)))))
+sw <- rbind(data.frame(cells = sweep$cells, method = "per-cell Wilcoxon", fpr = sweep$`per-cell Wilcoxon`),
+            data.frame(cells = sweep$cells, method = "pseudobulk edgeR", fpr = sweep$`pseudobulk edgeR`))
+ggplot(sw, aes(cells, fpr, colour = method)) +
+  geom_line(data = pred, aes(cells, fpr), colour = "black", linetype = 2, inherit.aes = FALSE) +
+  geom_hline(yintercept = 0.05, colour = "grey50") +
+  geom_point(size = 2.2, alpha = 0.8) +
+  scale_x_log10(breaks = c(10, 25, 50, 100, 250, 500, 1000)) +
+  scale_y_continuous(labels = function(v) paste0(100 * v, "%"), limits = c(0, NA)) +
+  scale_colour_manual(values = okabe[c(6, 5)], name = NULL) +
+  labs(x = "cells per donor (log scale)", y = "false positive rate at p < 0.05")
+```
+
+```{r sweep-num, include=FALSE}
+sw_mean <- aggregate(cbind(`per-cell Wilcoxon`, `pseudobulk edgeR`) ~ cells, sweep, mean)
+```
+
+Fig 2 is the whole problem in one picture. With 10 cells per donor the per-cell test is wrong `r pct(sw_mean[1, 2])` of the time; with 1,000 cells, `r pct(sw_mean[nrow(sw_mean), 2])`. The test on donors stays near 5% at every depth (`r pct(min(sw_mean[, 3]))` to `r pct(max(sw_mean[, 3]))`), and the curve computed from nothing but the $$\hat\rho$$ values follows the per-cell points. More cells make the per-cell answer worse, not better.
+
+### Three ways to respect the donor
+
+#### Steps:
+
+##### 1. Pseudobulk: add up the counts of each donor's cells
+
+Summing the raw counts of a donor's cells gives one column per donor that behaves like a bulk RNA-seq sample. In base R it is `rowsum()` over the transposed matrix; a sparse matrix product with a donor indicator does the same without making the matrix dense, and edgeR's `sumTechReps()` is a third way to write it:
+
+```{r pseudobulk}
+pb_base <- t(rowsum(t(as.matrix(X)), group = donor))
+pb <- as.matrix(X %*% t(fac2sparse(donor)))           # cells x donors indicator, stays sparse
+all.equal(pb_base, pb)
+all.equal(pb, sumTechReps(as.matrix(X), ID = donor), check.attributes = FALSE)
+pb[1:4, ]
+```
+
+Sum, not average, and not the average of log-normalized values: summed counts keep the mean-variance relationship that edgeR, DESeq2 and limma-voom are built for, and the library sizes take care of donors with more or fewer cells.
+
+##### 2. Test the donors with edgeR
+
+Eight columns, a two-group design, and the quasi-likelihood F-test (Lund et al. 2012; Chen et al. 2025):
+
+```{r edger}
+donor_group <- factor(setNames(rep(c("ctrl", "trt"), each = 4), levels(donor)))
+y <- normLibSizes(DGEList(pb, group = donor_group))
+fit <- glmQLFit(y, model.matrix(~ donor_group))
+p_pb <- glmQLFTest(fit, coef = 2)$table$PValue
+calls(p_pb)
+```
+
+`r pct(mean(p_pb < 0.05), 1)` of genes below 0.05 and `r sum(p.adjust(p_pb, "BH") < 0.05)` genes at 5% FDR. That is what a dataset with no effect should give.
+
+##### 3. Or keep the cells and model the donor
+
+A linear mixed model puts $$u_d$$ in as a random effect, exactly the model in the Background. With lme4, on the log-normalized values (`lmer()` gives no p-values; we use the $$t$$ statistic with $$2n - 2 = 6$$ degrees of freedom, the number of donors minus two, which is what `lmerTest`'s Satterthwaite approximation gives for this balanced design). It takes a while for `r big(nrow(L))` genes, so the result is cached:
+
+```{r lmer}
+library(lme4)
+f_lmm <- "data/pseudoreplication-pseudobulk-replicates_lmer.rds"
+if (!file.exists(f_lmm)) {
+  saveRDS(t(sapply(seq_len(nrow(L)), function(i) {
+    f <- suppressMessages(lmer(L[i, ] ~ cond + (1 | donor)))
+    c(t = coef(summary(f))[2, "t value"], singular = isSingular(f))
+  })), f_lmm)
+}
+lmm <- readRDS(f_lmm)
+p_lmm <- 2 * pt(-abs(lmm[, "t"]), df = 6)
+calls(p_lmm)
+```
+
+In a balanced design the mixed model and a pseudobulk of a different kind are the same test. The $$t$$ statistic of `lmer()` equals that of an ordinary two-sample t-test on the 8 donor means, as long as the donor variance is estimated above zero:
+
+```{r lmer-equals-means}
+donor_means <- t(apply(L, 1, function(v) tapply(v, donor, mean)))
+t_means <- apply(donor_means, 1, function(v) t.test(v[5:8], v[1:4], var.equal = TRUE)$statistic)
+ok <- lmm[, "singular"] == 0
+c(genes_with_donor_variance = sum(ok), singular_fits = sum(!ok))
+all.equal(unname(lmm[ok, "t"]), unname(t_means[ok]), tolerance = 1e-6)
+```
+
+For the `r sum(!ok)` genes where `lmer()` estimates the donor variance as zero (a singular fit), the model falls back to treating cells as independent, but with 6 degrees of freedom instead of `r big(ncol(L) - 2)`, and their false positive rate is `r pct(mean(p_lmm[!ok] < 0.05), 1)`.
+
+The last option keeps the cells and the simple linear model, but tells limma that cells of a donor are correlated. `duplicateCorrelation()` (Smyth et al. 2005) estimates one correlation for all genes, the consensus, and `lmFit()` uses it as a block correlation:
+
+```{r dupcor}
+library(limma)
+design_cell <- model.matrix(~ cond)
+f_dc <- "data/pseudoreplication-pseudobulk-replicates_dupcor.rds"
+if (!file.exists(f_dc)) saveRDS(duplicateCorrelation(L, design_cell, block = donor)$consensus.correlation, f_dc)
+rho_consensus <- readRDS(f_dc)
+fit_dc <- eBayes(lmFit(L, design_cell, block = donor, correlation = rho_consensus))
+p_dc <- fit_dc$p.value[, 2]
+c(consensus_correlation = round(rho_consensus, 4), calls(p_dc))
+```
+
+```{r null-table}
+null_p <- list(`per-cell Wilcoxon` = p_cell, `limma duplicateCorrelation` = p_dc,
+               `mixed model (lmer)` = p_lmm, `pseudobulk edgeR` = p_pb)
+t(sapply(null_p, calls))
+```
+
+```{r pval-hist, echo=FALSE, fig.cap="fig 3: p-values of the same null genes under four tests; the dashed line is where a flat histogram, the correct one with no true effect, would sit", fig.height=4.6}
+hd <- do.call(rbind, lapply(names(null_p), function(nm) data.frame(method = nm, p = null_p[[nm]])))
+hd$method <- factor(hd$method, levels = names(null_p))
+ggplot(hd, aes(p)) + geom_histogram(breaks = seq(0, 1, 0.05), fill = "#56B4E9", colour = "white") +
+  geom_hline(yintercept = nrow(L) / 20, linetype = 2) +
+  facet_wrap(~ method, nrow = 2, scales = "free_y") +
+  labs(x = "p-value", y = "genes")
+```
+
+Fig 3 shows the four. The mixed model and pseudobulk give flat histograms. `duplicateCorrelation()` is much better than ignoring the donors but still has `r pct(mean(p_dc < 0.05))` of p-values below 0.05 and `r sum(p.adjust(p_dc, "BH") < 0.05)` false discoveries. The reason is in the name: one consensus correlation (`r round(rho_consensus, 3)`) for all genes, while the per-gene $$\hat\rho$$ ranges from `r format(round(quantile(icc, 0.1), 4), scientific = FALSE)` to `r round(quantile(icc, 0.9), 3)` (10th to 90th percentile). Genes whose donors differ more than the consensus are still pseudoreplicated. In a simulation we know each gene's true donor-to-donor standard deviation, so we can group genes by it (grouping by the estimated $$\hat\rho$$ would bias the comparison, because $$\hat\rho$$ and the donor-level tests use the same between-donor mean square):
+
+```{r by-donor-sd}
+sd_true <- sim$sd_g[keep]
+sd_group <- cut(sd_true, quantile(sd_true, 0:4 / 4), include.lowest = TRUE,
+                labels = c("lowest 25% donor sd", "second", "third", "highest 25% donor sd"))
+by_sd <- sapply(null_p, function(p) tapply(p < 0.05, sd_group, mean))
+round(by_sd, 3)
+c(edgeR_prior_df = round(median(fit$df.prior), 1))    # how strongly edgeR shrinks each gene's dispersion
+```
+
+In the quarter of genes with the most donor-to-donor variation, `duplicateCorrelation()` gives `r pct(by_sd[4, 2])` false positives and the per-cell Wilcoxon `r pct(by_sd[4, 1])`. The genes that vary most between people are often the interesting ones (immune, sex-linked, interferon-response genes), so the inflation lands where we least want it.
+
+The table has a second, smaller finding. The mixed model estimates each gene's donor variance on its own and stays between `r pct(min(by_sd[, 3]), 1)` and `r pct(max(by_sd[, 3]), 1)` in every quarter. Pseudobulk edgeR is right on average but not in every quarter: `r pct(by_sd[1, 4], 1)` for the least variable genes and `r pct(by_sd[4, 4], 1)` for the most. That is the price of empirical Bayes moderation. With only 6 residual degrees of freedom per gene, edgeR shrinks every gene's dispersion toward the trend across genes (the prior is worth about `r round(median(fit$df.prior), 1)` extra degrees of freedom here), which buys power but pulls the dispersion of the most variable genes down. It is a gene-wise compromise rather than the single number of `duplicateCorrelation()`, so in the worst quarter the rate is `r round(by_sd[4, 4] / 0.05, 1)` times the nominal 5% instead of `r round(by_sd[4, 2] / 0.05, 1)` times, and it matters less as donors are added, because each gene's own residual degrees of freedom then outweigh the prior. Our simulation, where the donor standard deviation varies more than threefold between genes, is a hard case for it.
+
+#### Does pseudobulk cost power?
+
+The usual worry is that 8 columns cannot find what 2,000 cells can. Same design, but now 10% of the genes really change with condition, by 2-fold up or down:
+
+```{r power}
+sim2 <- sim_cells(n_de = 200, lfc = log(2), seed = 2)
+k2 <- rowMeans(sim2$X > 0) >= 0.05
+X2 <- sim2$X[k2, ]; truth <- sim2$is_de[k2]
+p2 <- list(`per-cell Wilcoxon` = wilcox_from_ranks(rank_rows(as.matrix(lognorm(X2))), sim2$cond == "trt"),
+           `pseudobulk edgeR` = pseudobulk_ql(X2, sim2$donor, donor_group))
+power_table <- t(sapply(p2, function(p) {
+  hit <- p.adjust(p, "BH") < 0.05
+  c(true_DE_genes = sum(truth), found = sum(hit & truth), sensitivity = round(mean(hit[truth]), 3),
+    false_discoveries = sum(hit & !truth), observed_FDR = round(sum(hit & !truth) / max(1, sum(hit)), 3))
+}))
+power_table
+```
+
+The per-cell test finds more of the true genes (`r pct(power_table[1, "sensitivity"])` against `r pct(power_table[2, "sensitivity"])`), but it buys them with `r big(power_table[1, "false_discoveries"])` false discoveries: `r pct(power_table[1, "observed_FDR"])` of its list is wrong when it promised 5%. Pseudobulk's list is `r pct(power_table[2, "observed_FDR"])` wrong. The honest power with 4 donors per group is what pseudobulk reports; the extra genes of the per-cell test cannot be told apart from the false ones. Squair et al. (2021) reached the same conclusion with real datasets where the truth was known from matched bulk RNA-seq.
+
+### Technical replicates in bulk RNA-seq
+
+The same structure turns up in bulk data whenever a library is sequenced more than once, on several lanes or in several runs. Six biological samples, 3 per group, each sequenced 3 times. Biological variation between samples has a coefficient of variation (BCV) of 0.2, between the typical values the edgeR user's guide gives for genetically identical model organisms (0.1) and for human samples (0.4); the technical replicates differ only by Poisson sampling, which is what repeated sequencing of the same library gives (Marioni et al. 2008). No gene differs between the groups.
+
+```{r tech-sim}
+set.seed(5)
+G <- 5000
+base_b <- exp(rnorm(G, 4, 2))                          # expected counts at typical depth
+group_b <- factor(rep(c("A", "B"), each = 3))
+bio <- base_b * matrix(rgamma(G * 6, shape = 1 / 0.2^2, scale = 0.2^2), G)   # BCV 0.2
+sample_id <- factor(rep(sprintf("s%d", 1:6), each = 3))
+lib <- runif(18, 0.7, 1.3)
+Y <- matrix(rpois(G * 18, bio[, as.integer(sample_id)] * rep(lib, each = G)), G,
+            dimnames = list(NULL, paste0(sample_id, "_lane", rep(1:3, 6))))
+Y[1:3, 1:7]
+```
+
+```{r tech-test}
+ql_calls <- function(counts, group, design = model.matrix(~ group)) {
+  y <- DGEList(counts)
+  k <- filterByExpr(y, group = group)
+  y <- normLibSizes(y[k, , keep.lib.sizes = FALSE])
+  p <- glmQLFTest(glmQLFit(y, design), coef = ncol(design))$table$PValue
+  c(genes = sum(k), calls(p))
+}
+lane_group <- rep(group_b, each = 3)
+Ysum <- sumTechReps(Y, ID = sample_id)
+tech <- rbind(`18 lanes as samples` = ql_calls(Y, lane_group), `lanes summed (6 samples)` = ql_calls(Ysum, group_b))
+tech
+```
+
+Treating lanes as samples gives `r pct(tech[1, "p_below_0.05"])` false positives and `r big(tech[1, "DE_at_5pct_FDR"])` "DE genes". Summing the lanes gives the right answer. Here summing is not a compromise: if each lane is Poisson around the same library, the sum is Poisson around the same library with the summed depth, and it carries all the information the lanes had. The lanes tell us about the sequencer, not about biology. DESeq2's `collapseReplicates()` does the same thing.
+
+`duplicateCorrelation()` with the sample as the block is the other common answer to the forum question. With voom weights (Law et al. 2014):
+
+```{r tech-dupcor}
+y <- DGEList(Y); k <- filterByExpr(y, group = lane_group)
+y <- normLibSizes(y[k, , keep.lib.sizes = FALSE])
+design_lane <- model.matrix(~ lane_group)
+v <- voom(y, design_lane)
+rho_lane <- duplicateCorrelation(v, design_lane, block = sample_id)$consensus.correlation
+v <- voom(y, design_lane, block = sample_id, correlation = rho_lane)        # recompute weights, as the limma guide does
+rho_lane <- duplicateCorrelation(v, design_lane, block = sample_id)$consensus.correlation
+p_lane <- eBayes(lmFit(v, design_lane, block = sample_id, correlation = rho_lane))$p.value[, 2]
+c(consensus_correlation = round(rho_lane, 3), calls(p_lane))
+expr_third <- cut(rank(rowMeans(v$E)), 3, labels = c("low counts", "middle", "high counts"))
+round(tapply(p_lane < 0.05, expr_third, mean), 3)                    # share p < 0.05 by expression
+```
+
+Better, still `r pct(mean(p_lane < 0.05))` below 0.05, and for the same reason as in the cells. For a highly expressed gene, Poisson noise is tiny next to the biological variation, so the three lanes of a sample are almost identical and their true correlation is near 1; for a low-count gene the Poisson noise is a larger share and the correlation is lower. One consensus value is too low for the first kind, and the false positives pile up in the highly expressed third (`r pct(tapply(p_lane < 0.05, expr_third, mean)[3])`). With technical replicates there is no reason to model them at all. Sum them.
+
+### Paired samples: the replicate that helps
+
+The opposite situation: each donor gives two samples, one untreated and one treated (or tumour and matched normal, before and after). Now donor differences are not a nuisance that inflates the test; they can be subtracted out. Write $$y_{dc}$$ for donor $$d$$ in condition $$c$$:
+
+$$
+y_{dc} = \mu + u_d + \beta x_c + \varepsilon_{dc}, \qquad
+\mathrm{Var}_{\text{unpaired}}(\hat\beta) = \frac{2(\sigma_u^2 + \sigma_\varepsilon^2)}{n}, \qquad
+\mathrm{Var}_{\text{paired}}(\hat\beta) = \frac{2\sigma_\varepsilon^2}{n}
+$$
+
+The paired estimate works on the within-donor differences $$y_{d1} - y_{d0}$$, in which $$u_d$$ cancels. In a count model that means adding donor to the design, `~ donor + condition`. A simulation with 5 donors, large donor-to-donor differences (log-scale standard deviation 0.3) and smaller within-donor noise (BCV 0.15), and 500 of 5,000 genes truly changed by 2-fold:
+
+```{r paired-sim}
+set.seed(6)
+n_d <- 5
+donor_b <- factor(rep(sprintf("donor%d", 1:n_d), times = 2))
+treat <- factor(rep(c("ctrl", "trt"), each = n_d))
+u <- matrix(rnorm(G * n_d, 0, 0.3), G)                 # donor effects, shared by both samples of a donor
+de_b <- seq_len(G) %in% sample(G, 500)
+beta <- ifelse(de_b, sample(c(-1, 1), G, TRUE) * log(2), 0)
+mu_b <- base_b * exp(u[, as.integer(donor_b)] + outer(beta, treat == "trt"))
+Yp <- matrix(rnbinom(length(mu_b), mu = mu_b, size = 1 / 0.15^2), G,
+             dimnames = list(NULL, paste(donor_b, treat, sep = "_")))
+paired_result <- function(design) {
+  y <- DGEList(Yp); k <- filterByExpr(y, group = treat)
+  y <- normLibSizes(y[k, , keep.lib.sizes = FALSE])
+  hit <- p.adjust(glmQLFTest(glmQLFit(y, design), coef = ncol(design))$table$PValue, "BH") < 0.05
+  c(BCV = round(sqrt(estimateDisp(y, design)$common.dispersion), 3),
+    true_found = sum(hit & de_b[k]), sensitivity = round(mean(hit[de_b[k]]), 3), false_discoveries = sum(hit & !de_b[k]))
+}
+pr <- rbind(`unpaired: ~ treat` = paired_result(model.matrix(~ treat)),
+            `paired: ~ donor + treat` = paired_result(model.matrix(~ donor_b + treat)))
+pr
+```
+
+Both designs are valid (few false discoveries), but the unpaired one leaves the donor differences in the residual, so its estimated biological variation is `r pr[1, "BCV"]` instead of `r pr[2, "BCV"]`, and it finds `r big(pr[1, "true_found"])` of the true genes against `r big(pr[2, "true_found"])` for the paired design. The same holds for pseudobulk: when each donor contributes cells to both conditions, the pseudobulk design should be `~ donor + condition`. (In a cell-level limma model the block would then be the sample, donor by condition, and donor goes in the design; blocking on donor in a paired design is what the "some blocks cross condition" question on the Bioconductor forum is about.) The [interaction-terms post](/posts/interaction-terms-difference-of-differences) has more on writing these designs.
+
+### Does it hold on real data?
+
+Kang et al. (2018) took peripheral blood mononuclear cells from 8 lupus patients, split each donor's cells in two, stimulated one half with interferon-beta for 6 hours and left the other as control, then pooled the cells and ran 10x Chromium droplet sequencing, telling donors apart by their genotypes. Crowell et al. (2020) packaged the data with cell-type labels and doublet calls as the ExperimentHub record `Kang18_8vs8` (EH2259, from the muscData package; GEO accession GSE96583). We fetch it once with ExperimentHub, keep singlet CD14+ monocytes, a cell type with a strong interferon response, and cache the counts:
+
+```{r kang-load}
+f_kang <- "data/pseudoreplication-pseudobulk-replicates_kang_cd14.rds"
+if (!file.exists(f_kang)) {
+  eh <- ExperimentHub::ExperimentHub()
+  rec <- AnnotationHub::query(eh, "Kang18_8vs8")       # one record: EH2259
+  sce <- eh[[names(rec)]]
+  sce <- sce[, which(sce$multiplets == "singlet" & sce$cell == "CD14+ Monocytes")]
+  Xk <- SummarizedExperiment::assay(sce, "counts")
+  saveRDS(list(counts = Xk[Matrix::rowSums(Xk) > 0, ], donor = factor(sce$ind), stim = droplevels(sce$stim)), f_kang)
+}
+kang <- readRDS(f_kang)
+Xk <- kang$counts; kdonor <- kang$donor; stim <- kang$stim
+dim(Xk)
+table(donor = kdonor, stim)
+```
+
+`r big(ncol(Xk))` monocytes, from `r min(table(kdonor, stim))` to `r max(table(kdonor, stim))` per donor and condition, so the design is unbalanced, as real data are.
+
+#### A comparison with no true effect: splitting the control donors
+
+Take only the control cells and divide the 8 donors into two groups of 4. No treatment separates the groups, so any gene called DE is a false discovery. There are $$\binom{8}{4}/2 = 35$$ distinct ways to split them; we run all 35 with the per-cell Wilcoxon test, limma with `duplicateCorrelation()`, and pseudobulk edgeR. The ranks for Wilcoxon do not depend on the split, so they are computed once; the consensus correlation is estimated once with an intercept-only design (it takes a minute and a half on these cells, and the split barely moves it).
+
+```{r kang-null-setup}
+ctrl <- stim == "ctrl"
+Xc <- Xk[, ctrl]; dctrl <- droplevels(kdonor[ctrl])
+Xc <- Xc[rowMeans(Xc > 0) >= 0.05, ]
+Lc <- as.matrix(lognorm(Xc))
+lv <- levels(dctrl)
+splits <- combn(lv[-1], 3, function(x) c(lv[1], x), simplify = FALSE)   # donor 1 always in group 1
+f_kdc <- "data/pseudoreplication-pseudobulk-replicates_kang_dupcor.rds"
+if (!file.exists(f_kdc)) saveRDS(duplicateCorrelation(Lc, matrix(1, ncol(Lc), 1), block = dctrl)$consensus.correlation, f_kdc)
+rho_kang <- readRDS(f_kdc)
+c(genes = nrow(Lc), cells = ncol(Lc), splits = length(splits), consensus_correlation = round(rho_kang, 4))
+```
+
+{% capture text-capture %}
+```{r kang-null}
+f_split <- "data/pseudoreplication-pseudobulk-replicates_kang_splits.rds"
+if (!file.exists(f_split)) {
+  rk_c <- rank_rows(Lc)
+  pb_c <- as.matrix(Xc %*% t(fac2sparse(dctrl)))
+  split_res <- do.call(rbind, lapply(seq_along(splits), function(j) {
+    in1 <- dctrl %in% splits[[j]]
+    g_cell <- factor(in1)
+    p_w <- wilcox_from_ranks(rk_c, in1)
+    p_d <- eBayes(lmFit(Lc, model.matrix(~ g_cell), block = dctrl, correlation = rho_kang))$p.value[, 2]
+    g_pb <- factor(colnames(pb_c) %in% splits[[j]])
+    y <- normLibSizes(DGEList(pb_c))
+    p_p <- glmQLFTest(glmQLFit(y, model.matrix(~ g_pb)), coef = 2)$table$PValue
+    rbind(data.frame(split = j, method = "per-cell Wilcoxon", t(calls(p_w))),
+          data.frame(split = j, method = "limma duplicateCorrelation", t(calls(p_d))),
+          data.frame(split = j, method = "pseudobulk edgeR", t(calls(p_p))))
+  }))
+  saveRDS(split_res, f_split)
+}
+split_res <- readRDS(f_split)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-kang-null" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r kang-null-show}
+split_res$method <- factor(split_res$method, levels = c("per-cell Wilcoxon", "limma duplicateCorrelation", "pseudobulk edgeR"))
+by_method <- split(split_res, split_res$method)
+t(sapply(by_method, function(d) c(median_p_below_0.05 = round(median(d$p_below_0.05), 3),
+                                  DE_median = median(d$DE_at_5pct_FDR), DE_min = min(d$DE_at_5pct_FDR),
+                                  DE_max = max(d$DE_at_5pct_FDR))))
+```
+
+```{r kang-null-fig, echo=FALSE, fig.cap="fig 4: Kang et al. control monocytes, 8 donors split into two groups of 4 in all 35 ways; genes called DE at 5% FDR in each split, where every call is false", fig.height=3.8}
+ggplot(split_res, aes(method, DE_at_5pct_FDR + 1, colour = method)) +
+  geom_jitter(width = 0.15, height = 0, size = 2, alpha = 0.7) +
+  stat_summary(fun = median, geom = "crossbar", width = 0.4, colour = "black", linewidth = 0.3) +
+  scale_y_log10(breaks = c(1, 2, 11, 101, 1001), labels = c(0, 1, 10, 100, 1000)) +
+  scale_colour_manual(values = okabe[c(6, 1, 5)], guide = "none") +
+  labs(x = NULL, y = "genes at 5% FDR (log scale)")
+```
+
+```{r kang-null-num, include=FALSE}
+med <- function(meth, col) median(split_res[split_res$method == meth, col])
+mx <- function(meth, col) max(split_res[split_res$method == meth, col])
+```
+
+The real data agree with the simulation (fig 4). In splits of control donors, where nothing separates the groups, the per-cell Wilcoxon test calls a median of `r med("per-cell Wilcoxon", "DE_at_5pct_FDR")` genes DE (up to `r mx("per-cell Wilcoxon", "DE_at_5pct_FDR")`), with `r pct(med("per-cell Wilcoxon", "p_below_0.05"))` of p-values below 0.05. Pseudobulk calls a median of `r med("pseudobulk edgeR", "DE_at_5pct_FDR")` (at most `r mx("pseudobulk edgeR", "DE_at_5pct_FDR")`). `duplicateCorrelation()` sits in between again: its share of p-values below 0.05 is close to 5% (median `r pct(med("limma duplicateCorrelation", "p_below_0.05"), 1)`), because the consensus correlation of `r round(rho_kang, 3)` suits the typical gene, but a median of `r med("limma duplicateCorrelation", "DE_at_5pct_FDR")` genes still pass the FDR cut, presumably, as in the simulation, genes that differ between donors more than the consensus allows. The per-cell inflation here is milder than in the simulation, as the consensus correlation suggests (`r round(rho_kang, 3)` here against `r round(rho_consensus, 3)` in the simulation): these donors differ less, gene for gene, than the ones we simulated. But a few hundred false DE genes in a comparison of nothing is still the result.
+
+#### Stimulated versus control, paired and unpaired
+
+Now the real comparison. Each donor has a control and a stimulated sample, so there are 16 pseudobulk samples and the paired design is `~ donor + stim`.
+
+```{r kang-pb}
+keep_k <- rowMeans(Xk > 0) >= 0.05
+sample_k <- interaction(kdonor, stim, drop = TRUE)
+pb_k <- as.matrix(Xk[keep_k, ] %*% t(fac2sparse(sample_k)))
+info_k <- data.frame(donor = factor(sub("\\..*", "", colnames(pb_k))), stim = factor(sub(".*\\.", "", colnames(pb_k))))
+y_k <- normLibSizes(DGEList(pb_k))
+fit_u <- glmQLFit(y_k, model.matrix(~ stim, info_k))
+fit_p <- glmQLFit(y_k, model.matrix(~ donor + stim, info_k))
+res_u <- glmQLFTest(fit_u, coef = "stimstim")$table
+res_p <- glmQLFTest(fit_p, coef = "stimstim")$table
+p_cell_k <- wilcox_from_ranks(rank_rows(as.matrix(lognorm(Xk[keep_k, ]))), stim == "stim")
+real <- rbind(`per-cell Wilcoxon` = calls(p_cell_k), `pseudobulk unpaired` = calls(res_u$PValue),
+              `pseudobulk paired` = calls(res_p$PValue))
+bcv_k <- c(unpaired = sqrt(estimateDisp(y_k, model.matrix(~ stim, info_k))$common.dispersion),
+           paired = sqrt(estimateDisp(y_k, model.matrix(~ donor + stim, info_k))$common.dispersion))
+list(DE_calls = real, common_BCV = round(bcv_k, 3))
+```
+
+Pairing lowers the common biological coefficient of variation from `r round(bcv_k[1], 3)` to `r round(bcv_k[2], 3)` and adds `r big(real[3, 2] - real[2, 2])` genes (`r big(real[2, 2])` to `r big(real[3, 2])` at 5% FDR). The per-cell Wilcoxon test calls `r big(real[1, 2])`. Where does the gain from pairing come from? If donors differ in a way that survives stimulation, a donor's control sample and stimulated sample should deviate from the average donor in the same direction. Remove each condition's mean from every gene and correlate what is left:
+
+```{r kang-donor-cor}
+lcpm <- cpm(y_k, log = TRUE, prior.count = 2)
+dev_k <- lcpm - t(apply(lcpm, 1, function(r) ave(r, info_k$stim)))   # each gene minus its condition mean
+r_pair <- cor(dev_k[, info_k$stim == "ctrl"], dev_k[, info_k$stim == "stim"])
+dimnames(r_pair) <- list(ctrl = info_k$donor[info_k$stim == "ctrl"], stim = info_k$donor[info_k$stim == "stim"])
+c(same_donor = round(mean(diag(r_pair)), 2), different_donors = round(mean(r_pair[row(r_pair) != col(r_pair)]), 2))
+```
+
+```{r kang-pair-fig, echo=FALSE, fig.cap="fig 5: Kang et al. monocyte pseudobulk; correlation between each donor's control and stimulated sample after removing the condition means, so what is left is the donor's own deviation", fig.height=4.2, fig.width=5.6}
+rd <- data.frame(ctrl = factor(rep(rownames(r_pair), ncol(r_pair)), levels = rev(rownames(r_pair))),
+                 stim = factor(rep(colnames(r_pair), each = nrow(r_pair)), levels = colnames(r_pair)),
+                 r = as.vector(r_pair))
+ggplot(rd, aes(stim, ctrl, fill = r)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 3) +
+  scale_fill_gradient2(low = "#0072B2", mid = "white", high = "#D55E00", midpoint = 0, name = "correlation") +
+  labs(x = "donor, stimulated sample", y = "donor, control sample")
+```
+
+The diagonal of fig 5 stands out: a donor's two samples share their deviation from the average (mean correlation `r round(mean(diag(r_pair)), 2)`, against `r round(mean(r_pair[row(r_pair) != col(r_pair)]), 2)` between different donors). That shared part is $$u_d$$, and the paired design subtracts it. With an effect this strong all three find most of the same genes:
+
+```{r kang-overlap}
+table(per_cell = p.adjust(p_cell_k, "BH") < 0.05, pseudobulk_paired = p.adjust(res_p$PValue, "BH") < 0.05)
+only_cell <- p.adjust(p_cell_k, "BH") < 0.05 & p.adjust(res_p$PValue, "BH") >= 0.05
+round(rbind(only_per_cell = quantile(abs(res_p$logFC[only_cell]), c(0.25, 0.5, 0.75)),
+            both = quantile(abs(res_p$logFC[p.adjust(p_cell_k, "BH") < 0.05 & !only_cell]), c(0.25, 0.5, 0.75))), 2)
+```
+
+The `r big(sum(only_cell))` genes that only the per-cell test calls have a median absolute log2 fold change of `r round(median(abs(res_p$logFC[only_cell])), 2)` between the paired pseudobulk samples, against `r round(median(abs(res_p$logFC[p.adjust(p_cell_k, "BH") < 0.05 & !only_cell])), 2)` for the genes both call. The null splits above showed that the per-cell test produces a few hundred calls from donor differences alone, and small fold changes like these are where such calls would hide. When the effect is as large as interferon in monocytes, the choice of test changes the edges of the list; when the effect is subtle, the edges are most of the list.
+
+### Conclusion
+
+The unit of replication is whatever was independently assigned to a condition or independently sampled from the population: the donor, the animal, the culture. Cells within a donor and lanes within a library are measurements of that unit, and a test that counts them as replicates has a design effect of $$1 + (m - 1)\rho$$, which grows with the number of cells. In our simulation with no true effect, the per-cell Wilcoxon test called `r big(sum(p.adjust(p_cell, "BH") < 0.05))` genes; the formula predicted its false positive rate from the intraclass correlations alone, and fig 2 showed the rate rising from `r pct(sw_mean[1, 2])` to `r pct(sw_mean[nrow(sw_mean), 2])` as cells per donor went from 10 to 1,000. Summing counts per donor and testing the donors with edgeR held the rate at 5% overall (a little above it for the genes with the most donor variation, because edgeR shares dispersion information between genes), and a mixed model gave the same t statistics as a test on donor means. limma's `duplicateCorrelation()` helped but did not fix it, because one consensus correlation is too small for the genes that vary most between people. On the Kang et al. monocytes, splitting control donors into two groups gave a median of `r med("per-cell Wilcoxon", "DE_at_5pct_FDR")` false DE genes per split with the per-cell test and `r med("pseudobulk edgeR", "DE_at_5pct_FDR")` with pseudobulk. Technical replicates should be summed, and paired samples should be paired: `~ donor + condition` found more of the true genes in simulation and `r big(real[3, 2] - real[2, 2])` more genes in the real data.
+
+What to do on Monday: before any test, write down what the replicate is, and count them; if the count of donors is 3 per group, the test has 3 per group no matter how many cells there are. For condition comparisons in single-cell data, pseudobulk per donor and cell type, then edgeR, DESeq2 or limma-voom, with donor in the design if donors appear in both conditions. Sum technical replicates. And keep a no-effect comparison in the back pocket, such as splitting the control donors, to see how many genes a method finds when there is nothing to find.
+
+| Situation | Common mistake | What it does | Better |
+|---|---|---|---|
+| cells from several donors per condition | test every cell (Wilcoxon, t-test) | false positive rate grows with cells per donor | pseudobulk: sum counts per donor, test donors |
+| want to keep cell-level data | limma `duplicateCorrelation()` with donor as block | one correlation for all genes; high-variance genes still inflated | mixed model per gene, or pseudobulk |
+| library sequenced on several lanes | lanes as samples | lane-to-lane noise taken for biological variation; many false DE genes | sum lanes (`sumTechReps()`, `collapseReplicates()`) |
+| each donor in both conditions | `~ condition` | donor differences left in the residual; lost power | `~ donor + condition` |
+| checking any DE workflow | trusting the gene count | no idea how many calls are noise | run it on a no-effect split of the controls |
+
+### References:
+
+- Kang HM, Subramaniam M, Targ S, et al. 2018. Multiplexed droplet single-cell RNA-sequencing using natural genetic variation. Nature Biotechnology 36:89–94. <https://doi.org/10.1038/nbt.4042> (data: GEO GSE96583; ExperimentHub record EH2259, `Kang18_8vs8`)
+- Crowell HL, Soneson C, Germain PL, et al. 2020. muscat detects subpopulation-specific state transitions from multi-sample multi-condition single-cell transcriptomics data. Nature Communications 11:6077. <https://doi.org/10.1038/s41467-020-19894-4>
+- Squair JW, Gautier M, Kathe C, et al. 2021. Confronting false discoveries in single-cell differential expression. Nature Communications 12:5692. <https://doi.org/10.1038/s41467-021-25960-2>
+- Zimmerman KD, Espeland MA, Langefeld CD. 2021. A practical solution to pseudoreplication bias in single-cell studies. Nature Communications 12:738. <https://doi.org/10.1038/s41467-021-21038-1>
+- Hurlbert SH. 1984. Pseudoreplication and the design of ecological field experiments. Ecological Monographs 54(2):187–211. <https://doi.org/10.2307/1942661>
+- Lazic SE. 2010. The problem of pseudoreplication in neuroscientific studies: is it affecting your analysis? BMC Neuroscience 11:5. <https://doi.org/10.1186/1471-2202-11-5>
+- Kish L. 1965. Survey Sampling. Wiley, New York.
+- Smyth GK, Michaud J, Scott HS. 2005. Use of within-array replicate spots for assessing differential expression in microarray experiments. Bioinformatics 21(9):2067–2075. <https://doi.org/10.1093/bioinformatics/bti270>
+- Lund SP, Nettleton D, McCarthy DJ, Smyth GK. 2012. Detecting differential expression in RNA-sequence data using quasi-likelihood with shrunken dispersion estimates. Statistical Applications in Genetics and Molecular Biology 11(5). <https://doi.org/10.1515/1544-6115.1826>
+- Chen Y, Chen L, Lun ATL, Baldoni PL, Smyth GK. 2025. edgeR v4: powerful differential analysis of sequencing data with expanded functionality and improved support for small counts and larger datasets. Nucleic Acids Research 53(2):gkaf018. <https://doi.org/10.1093/nar/gkaf018>
+- Law CW, Chen Y, Shi W, Smyth GK. 2014. voom: precision weights unlock linear model analysis tools for RNA-seq read counts. Genome Biology 15:R29. <https://doi.org/10.1186/gb-2014-15-2-r29>
+- Bates D, Mächler M, Bolker B, Walker S. 2015. Fitting linear mixed-effects models using lme4. Journal of Statistical Software 67(1):1–48. <https://doi.org/10.18637/jss.v067.i01>
+- Marioni JC, Mason CE, Mane SM, Stephens M, Gilad Y. 2008. RNA-seq: an assessment of technical reproducibility and comparison with gene expression arrays. Genome Research 18:1509–1517. <https://doi.org/10.1101/gr.079558.108>

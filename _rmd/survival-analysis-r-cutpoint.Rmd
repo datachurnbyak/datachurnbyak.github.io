@@ -1,0 +1,642 @@
+---
+lng_pair: id_survival_analysis_r_cutpoint
+title: "Survival analysis in R: censoring, Kaplan-Meier by hand, and the 'best cutpoint' trap"
+author: "Amrit Koirala"
+category: "Statistics"
+tags: ["survival", "kaplan-meier", "cox", "log-rank", "tcga", "r"]
+img: ":survival-analysis-r-cutpoint/null-scan-fig-1.png"
+date: 2020-08-19 09:00:00 -0600
+meta_modify_date: 2020-08-19 09:00:00 -0600
+meta_description: "Why censored patients cannot be dropped or counted as deaths, Kaplan-Meier, log-rank and Cox built by hand in R, and how the 'best cutpoint' for a gene turns noise into a survival signal."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(survival)
+pct <- function(v, d = 0) paste0(formatC(100 * v, format = "f", digits = d), "%")
+fmt <- function(v, d = 1) formatC(v, format = "f", digits = d)
+ordinal <- function(k) paste0(k, ifelse(k %% 100 %in% 11:13, "th", c("th", "st", "nd", "rd", rep("th", 6))[k %% 10 + 1]))
+okabe <- c(blue = "#0072B2", red = "#D55E00", green = "#009E73", orange = "#E69F00", grey = "#999999", pink = "#CC79A7")
+```
+
+### Introduction
+
+<!-- outline-start -->Survival data have a twist that most other data do not: for many patients we never see the outcome, only that they were still alive the last time anyone checked. Dropping those patients, or counting them as deaths, gives wrong answers, and the Kaplan-Meier estimate, the log-rank test and the Cox model exist to use them properly. Once those are in place, the most common mistake in gene-expression survival analysis is splitting a gene at the cutpoint that gives the smallest p-value.<!-- outline-end -->
+
+Questions like "how do I make a KM plot for TP53 in TCGA?" or "how do I calculate the survival rate from TCGA?" come up again and again on Biostars and the Bioconductor support site, and the answers often stop at the code. Two things go wrong in practice:
+
+> What is the median survival if most of the patients are still alive at the end of the study? And if I try every cutpoint for my gene and keep the best one, is p = 0.01 still p = 0.01?
+
+In this post we simulate survival times where we know the true median and hazard ratio, see what the shortcuts get wrong, then build Kaplan-Meier, the log-rank test and the Cox partial likelihood by hand and check each against the `survival` package. Then the cutpoint trap: a gene that has nothing to do with survival, scanned over all cutpoints. Finally, the same on about 1,100 breast cancer patients from TCGA. It builds on the [expected value](/posts/2019-11-01-Expected-value) and [chi-square](/posts/2020-02-07-ChiSquare-Distribution) posts: the log-rank test turns out to be an observed-minus-expected chi-square.
+
+### Background
+
+For patient $$i$$ let $$T_i$$ be the time from diagnosis to death and $$C_i$$ the time until they leave observation (end of the study, lost to follow-up). We only see the smaller one, $$Y_i = \min(T_i, C_i)$$, and whether it was a death, $$\delta_i = 1$$ if $$T_i \le C_i$$ and $$0$$ otherwise. A patient with $$\delta_i = 0$$ is **censored**: we know $$T_i > Y_i$$, nothing more.
+
+The **survival function** is $$S(t) = P(T > t)$$ and the **hazard** $$h(t)$$ is the rate of death at time $$t$$ among those still alive. If the hazard is a constant $$\lambda$$, survival times are exponential:
+
+$$
+S(t) = e^{-\lambda t}, \qquad \text{median} = \frac{\log 2}{\lambda} .
+$$
+
+Sort the distinct death times $$t_1 < t_2 < \dots$$. At $$t_j$$, $$n_j$$ patients are still **at risk** (alive and not yet censored) and $$d_j$$ of them die. The **Kaplan-Meier** estimate multiplies the conditional chances of getting past each death time:
+
+$$
+\hat S(t) = \prod_{t_j \le t} \left(1 - \frac{d_j}{n_j}\right) .
+$$
+
+To compare two groups, the **log-rank test** asks at each death time how many of the $$d_j$$ deaths we would expect in group 1 if the groups had the same hazard. With $$n_{1j}$$ of the $$n_j$$ at-risk patients in group 1, the deaths are drawn like balls from an urn (a hypergeometric distribution):
+
+$$
+E_{1j} = d_j \frac{n_{1j}}{n_j}, \qquad
+V_j = \frac{n_{1j}\,(n_j - n_{1j})\, d_j\,(n_j - d_j)}{n_j^2\,(n_j - 1)}, \qquad
+\chi^2 = \frac{\left(\sum_j (d_{1j} - E_{1j})\right)^2}{\sum_j V_j} ,
+$$
+
+which has a chi-square distribution with 1 degree of freedom under the null.
+
+The **Cox model** says each patient's hazard is a shared baseline times a factor for their covariate $$x_i$$: $$h(t \mid x_i) = h_0(t)\, e^{\beta x_i}$$, so $$e^{\beta}$$ is the **hazard ratio** (HR). $$\beta$$ is estimated from the partial likelihood, which only uses who died out of who was at risk at each death time $$t_i$$ (the risk set $$R(t_i)$$):
+
+$$
+\ell(\beta) = \sum_{i:\ \delta_i = 1} \left[ \beta x_i - \log \sum_{k \in R(t_i)} e^{\beta x_k} \right] .
+$$
+
+#### Intuitive explanation of censoring
+
+A patient censored at 30 months tells us they survived 30 months. Dropping them throws away exactly the long survivors, so the patients left look sicker than the cohort. Counting them as dying at 30 months makes their survival shorter than it is. Kaplan-Meier does neither: the censored patient counts in the denominator $$n_j$$ for every death before 30 months, then quietly leaves the risk set. Each factor $$1 - d_j/n_j$$ only uses patients whose fate at $$t_j$$ we actually know. The only assumption is that being censored says nothing about the risk of dying (non-informative censoring), which holds for administrative censoring at the end of a study.
+
+### Simulating survival with a known truth
+
+Two groups of 150 patients. Group 0 has a constant hazard of `r 0.03` deaths per patient-month, so its true median survival is $$\log 2 / 0.03 =$$ `r fmt(log(2) / 0.03)` months. Group 1 has twice that hazard (true HR = 2). Patients enter the study evenly over three years and the study closes two years after the last one entered, so the follow-up is between 24 and 60 months; on top of that some patients are lost to follow-up at random.
+
+```{r sim-fun}
+sim_surv <- function(n, lambda, accrual = 36, followup = 24, loss = 0.01) {
+  t_death <- rexp(n, lambda)                         # true survival time (months)
+  t_close <- runif(n, followup, accrual + followup)  # time from entry to study close
+  t_loss  <- rexp(n, loss)                           # lost to follow-up
+  time <- pmin(t_death, t_close, t_loss)
+  data.frame(time = round(time, 2), status = as.integer(t_death <= pmin(t_close, t_loss)))
+}
+lambda0 <- 0.03; true_hr <- 2
+true_median <- log(2) / lambda0
+set.seed(2021)
+d <- rbind(cbind(sim_surv(150, lambda0), group = 0),
+           cbind(sim_surv(150, lambda0 * true_hr), group = 1))
+head(d)
+table(group = d$group, died = d$status)
+```
+
+```{r sim-cens, include=FALSE}
+cens_share <- 1 - mean(d$status)
+```
+
+`r pct(cens_share)` of the patients are censored, more in group 0 (who live longer, so the study closes on more of them).
+
+### Two shortcuts, and what they cost
+
+The two shortcuts people take with censored patients are: **drop them** (use only the patients who died) or **count them as deaths** (use every time as if it were a death time). We estimate the median survival of group 0 and the hazard ratio each way, and the right way: the Kaplan-Meier median from `survfit()` and the HR from `coxph()`. To see bias rather than luck we repeat the simulation 1,000 times, with the follow-up above and with a shorter one (study closes one year after the last patient entered, and more loss to follow-up).
+
+{% capture text-capture %}
+```{r shortcuts}
+one_trial <- function(accrual, followup, loss) {
+  d <- rbind(cbind(sim_surv(150, lambda0, accrual, followup, loss), group = 0),
+             cbind(sim_surv(150, lambda0 * true_hr, accrual, followup, loss), group = 1))
+  d0 <- d[d$group == 0, ]
+  dead <- d[d$status == 1, ]
+  c(censored = 1 - mean(d$status),
+    med_km = unname(summary(survfit(Surv(time, status) ~ 1, data = d0))$table["median"]),
+    med_drop = median(d0$time[d0$status == 1]),
+    med_death = median(d0$time),
+    hr_cox = unname(exp(coef(coxph(Surv(time, status) ~ group, data = d)))),
+    hr_drop = unname(exp(coef(coxph(Surv(time, status) ~ group, data = dead)))),
+    hr_death = unname(exp(coef(coxph(Surv(time, rep(1, nrow(d))) ~ group, data = d)))))
+}
+set.seed(1)
+long  <- t(replicate(1000, one_trial(accrual = 36, followup = 24, loss = 0.01)))
+short <- t(replicate(1000, one_trial(accrual = 36, followup = 12, loss = 0.03)))
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-shortcuts" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r shortcuts-table}
+summ <- function(m) c(censored = median(m[, "censored"]),
+                      median_km = median(m[, "med_km"], na.rm = TRUE),
+                      median_drop = median(m[, "med_drop"]), median_as_death = median(m[, "med_death"]),
+                      hr_cox = median(m[, "hr_cox"]), hr_drop = median(m[, "hr_drop"]),
+                      hr_as_death = median(m[, "hr_death"]))
+round(rbind(truth = c(NA, true_median, true_median, true_median, true_hr, true_hr, true_hr),
+            long_followup = summ(long), short_followup = summ(short)), 2)
+```
+
+With the longer follow-up, `r pct(median(long[, "censored"]))` of patients are censored. The Kaplan-Meier median is `r fmt(median(long[, "med_km"]))` months against a truth of `r fmt(true_median)`. Dropping the censored patients gives `r fmt(median(long[, "med_drop"]))` months and counting them as deaths `r fmt(median(long[, "med_death"]))`. Both shortcuts also shrink the hazard ratio, from the true 2 to `r fmt(median(long[, "hr_drop"]), 2)` and `r fmt(median(long[, "hr_death"]), 2)`: in both, the long survivors of the low-risk group are the ones that get thrown away or cut short. With the shorter follow-up (`r pct(median(short[, "censored"]))` censored), the shortcuts get worse (median `r fmt(median(short[, "med_drop"]))` and `r fmt(median(short[, "med_death"]))` months) while Kaplan-Meier and Cox stay on target. The bias of the shortcuts is not a fixed amount: it depends on how long the study ran, which has nothing to do with the disease.
+
+```{r shortcuts-fig, echo=FALSE, fig.cap="fig 1: median survival of group 0 (left) and hazard ratio (right) over 1,000 simulated studies with short follow-up; dashed line is the truth", fig.height=4}
+par(mfrow = c(1, 2), mar = c(4, 4.5, 1, 1))
+cols <- c(okabe["blue"], okabe["red"], okabe["orange"])
+boxplot(short[, c("med_km", "med_drop", "med_death")], xaxt = "n",
+        col = adjustcolor(cols, 0.4), border = cols, ylab = "median survival (months)", outline = FALSE, las = 1)
+mtext(c("Kaplan-Meier", "drop\ncensored", "censored\nas death"), side = 1, at = 1:3, line = 1.8, cex = 0.8)
+abline(h = true_median, lty = 2)
+boxplot(short[, c("hr_cox", "hr_drop", "hr_death")], xaxt = "n",
+        col = adjustcolor(cols, 0.4), border = cols, ylab = "hazard ratio (group 1 vs 0)", outline = FALSE, las = 1)
+mtext(c("Cox", "drop\ncensored", "censored\nas death"), side = 1, at = 1:3, line = 1.8, cex = 0.8)
+abline(h = true_hr, lty = 2)
+```
+
+Fig 1 shows that this is not noise: the shortcut boxes do not even overlap the truth.
+
+### Kaplan-Meier by hand
+
+Back to the single simulated study. For group 0 we list the death times, count who is at risk and who dies at each one, and multiply.
+
+```{r km-hand}
+d0 <- d[d$group == 0, ]
+tj <- sort(unique(d0$time[d0$status == 1]))
+n_risk  <- sapply(tj, function(t) sum(d0$time >= t))
+n_event <- sapply(tj, function(t) sum(d0$time == t & d0$status == 1))
+S_hand <- cumprod(1 - n_event / n_risk)
+head(data.frame(time = tj, n_risk, n_event, surv = round(S_hand, 4)))
+```
+
+The number at risk drops by more than the number of deaths between rows: those are the censored patients leaving. Now `survfit()`:
+
+```{r km-builtin}
+km0 <- survfit(Surv(time, status) ~ 1, data = d0)
+all.equal(S_hand, km0$surv[km0$n.event > 0])
+c(km_median = min(tj[S_hand <= 0.5]), survfit_median = unname(summary(km0)$table["median"]))
+```
+
+The by-hand curve and `survfit()` agree, and so does the median: the first time the curve reaches 0.5.
+
+```{r km-fig, echo=FALSE, fig.cap="fig 2: Kaplan-Meier curves (solid) for the simulated study, the true survival curves (dashed), and the curve we get after dropping the censored patients (dotted)"}
+km <- survfit(Surv(time, status) ~ group, data = d)
+par(mar = c(4, 4.5, 1, 1))
+plot(km, col = okabe[c("blue", "red")], lwd = 2, mark.time = TRUE, xlab = "months since diagnosis",
+     ylab = "proportion surviving", las = 1, xlim = c(0, 60))
+tt <- seq(0, 60, by = 0.5)
+lines(tt, exp(-lambda0 * tt), col = okabe["blue"], lty = 2)
+lines(tt, exp(-lambda0 * true_hr * tt), col = okabe["red"], lty = 2)
+for (g in 0:1) {
+  ev <- sort(d$time[d$group == g & d$status == 1])
+  lines(c(0, ev), 1 - c(0, seq_along(ev)) / length(ev), type = "s", lty = 3, lwd = 2,
+        col = okabe[c("blue", "red")][g + 1])
+}
+legend("topright", c("group 0", "group 1", "Kaplan-Meier", "truth", "censored dropped"),
+       col = c(okabe["blue"], okabe["red"], 1, 1, 1), lty = c(1, 1, 1, 2, 3), lwd = c(2, 2, 2, 1, 2), bty = "n")
+```
+
+Fig 2: the Kaplan-Meier curves follow the true curves, while dropping the censored patients drives every curve to zero by the last death time, as if nobody survived the study.
+
+### The log-rank test is an observed-minus-expected chi-square
+
+Now the comparison of the two groups. At each death time in the pooled data we count who is at risk in group 1, the expected number of group-1 deaths, and the hypergeometric variance from the Background.
+
+```{r logrank-hand}
+tj <- sort(unique(d$time[d$status == 1]))
+n  <- sapply(tj, function(t) sum(d$time >= t))
+n1 <- sapply(tj, function(t) sum(d$time >= t & d$group == 1))
+dj <- sapply(tj, function(t) sum(d$time == t & d$status == 1))
+d1 <- sapply(tj, function(t) sum(d$time == t & d$status == 1 & d$group == 1))
+E1 <- dj * n1 / n
+V  <- n1 * (n - n1) * dj * (n - dj) / (n^2 * pmax(n - 1, 1))
+c(observed = sum(d1), expected = sum(E1), chisq = sum(d1 - E1)^2 / sum(V))
+```
+
+Group 1 had `r sum(d1)` deaths where `r fmt(sum(E1))` were expected under equal hazards. `survdiff()` gives the same table and statistic:
+
+```{r logrank-builtin}
+lr <- survdiff(Surv(time, status) ~ group, data = d)
+lr
+all.equal(sum(d1 - E1)^2 / sum(V), lr$chisq)
+```
+
+Note that `survdiff()` also prints $$(O-E)^2/E$$ per group, the Pearson-style version from the chi-square post. The test statistic is the $$(O-E)^2/V$$ column, which uses the hypergeometric variance.
+
+### The Cox model and its hazard ratio
+
+The partial log-likelihood from the Background is a few lines of R. With one binary covariate we can maximise it with `optimize()`:
+
+```{r cox-hand}
+partial_loglik <- function(beta, time, status, x) {
+  sum(sapply(which(status == 1), function(i) {
+    at_risk <- time >= time[i]
+    beta * x[i] - log(sum(exp(beta * x[at_risk])))
+  }))
+}
+beta_hand <- optimize(partial_loglik, c(-3, 3), time = d$time, status = d$status, x = d$group,
+                      maximum = TRUE, tol = 1e-8)$maximum
+fit_b <- coxph(Surv(time, status) ~ group, data = d, ties = "breslow")  # the sum above is Breslow's form for tied times
+fit <- coxph(Surv(time, status) ~ group, data = d)                       # default: Efron's
+round(c(by_hand = exp(beta_hand), coxph_breslow = unname(exp(coef(fit_b))),
+        coxph = unname(exp(coef(fit))), lower95 = summary(fit)$conf.int[3], upper95 = summary(fit)$conf.int[4]), 4)
+```
+
+```{r cox-zph}
+cox.zph(fit)
+```
+
+The estimated HR is `r fmt(exp(coef(fit)), 2)` (95% CI `r fmt(summary(fit)$conf.int[3], 2)` to `r fmt(summary(fit)$conf.int[4], 2)`), and the true 2 is inside the interval. A few simulated times are tied after rounding to 0.01 months, so the by-hand sum matches `coxph()` with Breslow's handling of ties exactly, and the default (Efron's) differs in the fourth digit. `cox.zph()` tests whether the effect changes over time, i.e. whether the hazards are really proportional (Grambsch and Therneau 1994). Here they are by construction, and the test agrees (p = `r fmt(cox.zph(fit)$table["group", "p"], 2)`). We will meet a real violation in the TCGA data.
+
+### The "best cutpoint" trap
+
+Gene expression is continuous, but KM plots need groups, so the gene gets split into "high" and "low". The question is where. A median split is the usual default. A popular alternative, built into several web tools, is to try every cutpoint and report the one with the smallest log-rank p-value. Altman et al. (1994) showed what this does to the false positive rate, and we can reproduce it.
+
+To make a scan over many cutpoints fast, we write the log-rank test as matrix products. Let $$\mathbf R$$ be the $$n \times J$$ matrix with $$R_{ij} = 1$$ if patient $$i$$ is at risk at death time $$t_j$$, $$\mathbf D$$ the same for "died at $$t_j$$", and $$\mathbf G$$ the $$n \times K$$ matrix with $$G_{ik} = 1$$ if patient $$i$$ is above cutpoint $$k$$. Then $$\mathbf R^T \mathbf G$$ holds $$n_{1j}$$ for every death time and every cutpoint at once, and $$\mathbf D^T \mathbf G$$ holds $$d_{1j}$$.
+
+```{r scan-fun}
+logrank_from_counts <- function(n1, d1, n, d) {     # n1, d1: J x K; n, d: length J
+  oe <- colSums(d1 - n1 * d / n)
+  v  <- colSums(n1 * (n - n1) * d * (n - d) / (n^2 * pmax(n - 1, 1)))
+  data.frame(chisq = oe^2 / v, p = pchisq(oe^2 / v, 1, lower.tail = FALSE), log_hr = oe / v)
+}
+logrank_scan <- function(time, status, x, probs = seq(0.10, 0.90, by = 0.01)) {
+  cuts <- unique(quantile(x, probs, names = FALSE))
+  tj <- sort(unique(time[status == 1]))
+  R <- outer(time, tj, ">=") * 1
+  D <- (outer(time, tj, "==") & status == 1) * 1
+  G <- outer(x, cuts, ">") * 1
+  res <- logrank_from_counts(crossprod(R, G), crossprod(D, G), colSums(R), colSums(D))
+  cbind(cut = cuts, res)
+}
+```
+
+`log_hr` is $$\sum (O-E) / \sum V$$, the one-step estimate of the log hazard ratio (Peto and Peto 1972), close to the Cox estimate when the effect is not huge. We scan the 81 cutpoints from the 10th to the 90th percentile, a common choice. First a check on one cutpoint against `survdiff()`:
+
+```{r scan-check}
+set.seed(8)
+null <- sim_surv(200, lambda0)
+null$gene <- rnorm(200)                    # unrelated to survival by construction
+scan <- logrank_scan(null$time, null$status, null$gene)
+k <- 25
+c(by_matrix = scan$chisq[k],
+  survdiff = survdiff(Surv(time, status) ~ I(gene > scan$cut[k]), data = null)$chisq)
+```
+
+```{r scan-best}
+best <- which.min(scan$p)
+out <- rbind(scan[41, ], scan[best, ])
+rownames(out) <- c("median split", "best cutpoint")
+round(out, 4)
+```
+
+```{r scan-best-inline, include=FALSE}
+best_pct <- seq(10, 90)[best]
+```
+
+The gene is pure noise. (I picked a seed where the best cutpoint crosses 0.05; we will see below that this happens for a large share of null genes.) The median split gives p = `r fmt(scan$p[41], 2)`, but the best of the 81 cutpoints (the `r ordinal(best_pct)` percentile) gives p = `r signif(scan$p[best], 2)` and a hazard ratio of `r fmt(exp(scan$log_hr[best]), 2)` for high versus low expression.
+
+```{r null-scan-fig, echo=FALSE, fig.cap="fig 3: left, log-rank p-value for each cutpoint of a gene unrelated to survival; right, the Kaplan-Meier plot at the best cutpoint, the one that would be published", fig.height=4}
+par(mfrow = c(1, 2), mar = c(4, 4.5, 1, 1))
+plot(10:90, -log10(scan$p), type = "l", lwd = 2, col = okabe["blue"], las = 1,
+     xlab = "cutpoint (percentile of the gene)", ylab = expression(-log[10](p)))
+abline(h = -log10(0.05), lty = 2, col = okabe["grey"])
+points(best_pct, -log10(scan$p[best]), pch = 19, col = okabe["red"])
+points(50, -log10(scan$p[41]), pch = 19, col = okabe["grey"])
+text(50, -log10(scan$p[41]), "median", pos = 1, cex = 0.8)
+high <- null$gene > scan$cut[best]
+plot(survfit(Surv(time, status) ~ high, data = null), col = okabe[c("blue", "red")], lwd = 2, las = 1,
+     xlab = "months", ylab = "proportion surviving", mark.time = TRUE)
+legend("bottomleft", c(paste0("low (n = ", sum(!high), ")"), paste0("high (n = ", sum(high), ")")),
+       col = okabe[c("blue", "red")], lwd = 2, bty = "n")
+legend("topright", paste0("log-rank p = ", signif(scan$p[best], 2)), bty = "n")
+```
+
+The p-value curve in fig 3 is jagged: neighbouring cutpoints move one or two patients between groups, and each move changes the statistic. Taking the minimum of 81 correlated tests is a multiple-testing problem in disguise. How often does it go wrong? We repeat the experiment 2,000 times and compare three analyses of the same null gene: the median split, the gene as a continuous covariate in `coxph()`, and the best cutpoint.
+
+```{r null-reps}
+set.seed(11)
+null_reps <- t(replicate(2000, {
+  s <- sim_surv(200, lambda0)
+  x <- rnorm(200)
+  scan <- logrank_scan(s$time, s$status, x)
+  c(median_split = scan$p[41],
+    continuous = unname(summary(coxph(Surv(s$time, s$status) ~ x))$sctest["pvalue"]),
+    best_cut = min(scan$p),
+    best_cut_hr = exp(abs(scan$log_hr[which.min(scan$p)])))
+}))
+fpr <- colMeans(null_reps[, 1:3] < 0.05)
+round(fpr, 3)
+```
+
+The median split and the continuous Cox model call the null gene significant at p < 0.05 in `r pct(fpr["median_split"], 1)` and `r pct(fpr["continuous"], 1)` of studies, as a test should. The best cutpoint does so in `r pct(fpr["best_cut"], 1)`, `r round(fpr["best_cut"] / 0.05)` times the nominal rate, close to the "about 40%" Altman et al. reported for the same range of cutpoints. And the effect it reports for a gene with no effect (as the larger of HR and 1/HR) has a median of `r fmt(median(null_reps[, "best_cut_hr"]), 2)`: the search selects the split where noise happened to separate the curves most, so the effect size is inflated too.
+
+```{r null-pvals-fig, echo=FALSE, fig.cap="fig 4: distribution of p-values for a gene unrelated to survival over 2,000 simulated studies; a valid test gives the diagonal", fig.height=4.2}
+par(mar = c(4, 4.5, 1, 1))
+u <- seq(0, 1, length.out = 501)
+plot(NA, xlim = c(0, 1), ylim = c(0, 1), las = 1, xlab = "nominal p-value threshold",
+     ylab = "share of studies with p below threshold")
+abline(0, 1, col = okabe["grey"], lty = 2)
+lines(u, ecdf(null_reps[, "median_split"])(u), col = okabe["blue"], lwd = 2)
+lines(u, ecdf(null_reps[, "continuous"])(u), col = okabe["green"], lwd = 2)
+lines(u, ecdf(null_reps[, "best_cut"])(u), col = okabe["red"], lwd = 2)
+legend("bottomright", c("best cutpoint", "median split", "continuous Cox"),
+       col = okabe[c("red", "blue", "green")], lwd = 2, bty = "n")
+```
+
+Fig 4: the median split and the continuous model lie on the diagonal, so their p-values mean what they say. The best-cutpoint curve rises steeply: half of the null genes get a "best" p-value below `r fmt(median(null_reps[, "best_cut"]), 2)`.
+
+### A better approach
+
+#### Steps:
+
+##### 1. Keep the gene continuous, or fix the cutpoint before looking
+
+A Cox model with the gene as a continuous covariate (log expression, or scaled so the HR is per standard deviation) uses all the information and has a valid p-value. If a two-group plot is needed for the figure, choose the split before looking at survival (median, tertiles, or a threshold from an earlier study) and report that p-value. Royston et al. (2006) list what dichotomizing costs even when the cut is fixed: lost power, and a step-shaped risk that is not biological.
+
+##### 2. If you must search, correct the minimum p-value
+
+The best cutpoint is a legitimate question ("is there a threshold?") if the test accounts for the search. Lausen and Schumacher (1992) worked out the distribution of the maximally selected statistic. Altman et al. (1994) give an approximation that is easy to use: with the search between the $$\varepsilon$$ and $$1-\varepsilon$$ quantiles and $$z = \Phi^{-1}(1 - p_{\min}/2)$$,
+
+$$
+p_{\text{cor}} \approx \phi(z)\left(z - \frac{1}{z}\right) \log\frac{(1-\varepsilon)^2}{\varepsilon^2} + \frac{4\,\phi(z)}{z} ,
+$$
+
+where $$\phi$$ is the standard normal density. Over the 2,000 null studies:
+
+```{r minp-correct}
+p_cor <- function(p_min, eps = 0.10) {
+  z <- qnorm(1 - p_min / 2)
+  pmin(1, dnorm(z) * (z - 1 / z) * log((1 - eps)^2 / eps^2) + 4 * dnorm(z) / z)
+}
+c(corrected_fpr = mean(p_cor(null_reps[, "best_cut"]) < 0.05),
+  minp_needed_for_5pct = unname(quantile(null_reps[, "best_cut"], 0.05)))
+```
+
+After correction the false positive rate is back to `r pct(mean(p_cor(null_reps[, "best_cut"]) < 0.05), 1)`. The second number is the same lesson read the other way: to keep 5% false positives, the best cutpoint's raw p-value has to be below `r signif(quantile(null_reps[, "best_cut"], 0.05), 2)`, not below 0.05.
+
+The other way is a **permutation test of the whole search**: shuffle the gene values across patients many times, repeat the full scan each time, and see how often the shuffled minimum p-value beats the observed one. It needs no formula, and with the matrix version of the scan it is fast. For the noise gene from fig 3:
+
+```{r minp-perm}
+set.seed(3)
+perm_minp <- replicate(999, min(logrank_scan(null$time, null$status, sample(null$gene))$p))
+c(best_cut_p = min(scan$p), permutation_p = (1 + sum(perm_minp <= min(scan$p))) / 1000,
+  formula_p = p_cor(min(scan$p)))
+```
+
+The permutation and the formula agree that the "best" split of this gene is nothing (p = `r fmt((1 + sum(perm_minp <= min(scan$p))) / 1000, 2)` and `r fmt(p_cor(min(scan$p)), 2)`). The `maxstat` package (Hothorn and Lausen 2003) does the same with exact and approximate distributions.
+
+### Does it hold on real data? TCGA breast cancer
+
+The TCGA breast invasive carcinoma cohort (Cancer Genome Atlas Network 2012) has overall survival, stage, age and RNA-seq for about 1,100 patients. I use the patient table and the RSEM gene expression table from the cBioPortal datahub (Cerami et al. 2012), pinned to a fixed commit of the repository so the numbers do not change. The expression file is 192 MB.
+
+```{r load-clinical}
+library(data.table)
+repo <- paste0("https://media.githubusercontent.com/media/cBioPortal/datahub/",
+               "a9a814dcd4cff5f4d156f708a64b26eb7cac34fb/public/brca_tcga/")
+for (f in c("data_bcr_clinical_data_patient.txt", "data_RNA_Seq_v2_expression_median.txt")) {
+  dest <- file.path("data", paste0("brca_tcga_2020_", f))
+  if (!file.exists(dest)) download.file(paste0(repo, f), dest, mode = "wb")
+}
+clin <- fread("data/brca_tcga_2020_data_bcr_clinical_data_patient.txt", skip = 4)
+table(clin$OS_STATUS)
+clin$os_months <- suppressWarnings(as.numeric(clin$OS_MONTHS))   # "[Not Available]" becomes NA
+summary(clin$os_months)
+```
+
+`r sum(is.na(clin$os_months))` patients have no survival time and `r sum(clin$os_months < 0, na.rm = TRUE)` has a negative one; we drop them.
+
+```{r clean-clinical}
+clin <- clin[!is.na(os_months) & os_months >= 0]
+clin$os_event <- as.integer(clin$OS_STATUS == "1:DECEASED")
+clin$age <- as.numeric(clin$AGE)
+clin$stage <- sub("Stage (IV|I{1,3}).*", "\\1", clin$AJCC_PATHOLOGIC_TUMOR_STAGE)
+clin$stage[!clin$stage %in% c("I", "II", "III", "IV")] <- NA      # Stage X, discrepancies, not available
+clin$er <- ifelse(clin$ER_STATUS_BY_IHC %in% c("Positive", "Negative"), clin$ER_STATUS_BY_IHC, NA)
+c(patients = nrow(clin), deaths = sum(clin$os_event), censored = 1 - mean(clin$os_event))
+```
+
+#### What `r pct(1 - mean(clin$os_event))` censoring does to naive summaries
+
+```{r naive-real}
+km_all <- survfit(Surv(os_months, os_event) ~ 1, data = clin)
+fu <- survfit(Surv(os_months, 1 - os_event) ~ 1, data = clin)    # reverse KM: censoring is the "event"
+km5 <- summary(km_all, times = 60)
+round(c(share_died = mean(clin$os_event),
+        median_deaths_only = median(clin$os_months[clin$os_event == 1]),
+        median_all_as_deaths = median(clin$os_months),
+        km_median = unname(summary(km_all)$table["median"]),
+        km_5yr_survival = km5$surv,
+        median_followup = unname(summary(fu)$table["median"])), 2)
+```
+
+```{r naive-real-inline, include=FALSE}
+bias_med <- 1 - c(summ(long)[c("median_drop", "median_as_death")], summ(short)[c("median_drop", "median_as_death")]) / true_median
+km_tab <- summary(km_all)$table
+```
+
+Every naive summary is wrong in its own way. "`r pct(mean(clin$os_event))` died" ignores that most patients were followed for only a few years. Counting everyone as a death gives a "median survival" of `r fmt(median(clin$os_months))` months, which is really the median follow-up. The Kaplan-Meier estimate of 5-year survival is `r pct(km5$surv)`, and its median survival is `r fmt(km_tab["median"])` months, but with a wide confidence interval (`r fmt(km_tab["0.95LCL"])` to `r fmt(km_tab["0.95UCL"])` months), because by 10 years only `r summary(km_all, times = 120)$n.risk` patients are still at risk. The median follow-up from the reverse Kaplan-Meier (treating censoring as the event) is `r fmt(summary(fu)$table["median"])` months. For a cancer where many deaths come 5 to 15 years after diagnosis, that is short.
+
+#### Stage and age
+
+```{r km-stage}
+survdiff(Surv(os_months, os_event) ~ stage, data = clin)
+```
+
+```{r km-stage-fig, echo=FALSE, fig.cap="fig 5: overall survival by AJCC pathologic stage in TCGA breast cancer; the numbers below the axis are patients still at risk", fig.height=5}
+km_st <- survfit(Surv(os_months, os_event) ~ stage, data = clin)
+par(mar = c(7.5, 4.5, 1, 1))
+stcol <- okabe[c("green", "blue", "orange", "red")]
+plot(km_st, col = stcol, lwd = 2, las = 1, xlim = c(0, 150), xaxt = "n", mark.time = TRUE,
+     xlab = "", ylab = "proportion surviving")
+ticks <- seq(0, 150, by = 30)
+axis(1, at = ticks)
+mtext("months since diagnosis", side = 1, line = 2.2)
+risk <- summary(km_st, times = ticks, extend = TRUE)
+for (s in seq_along(stcol)) {
+  mtext(risk$n.risk[as.integer(risk$strata) == s], side = 1, line = 3 + 0.8 * s, at = ticks,
+        col = stcol[s], cex = 0.7)
+}
+legend("bottomleft", paste("stage", c("I", "II", "III", "IV")), col = stcol, lwd = 2, bty = "n")
+```
+
+```{r cox-stage-age}
+fit_sa <- coxph(Surv(os_months, os_event) ~ stage + age, data = clin)
+round(summary(fit_sa)$conf.int[, c(1, 3, 4)], 2)
+cox.zph(fit_sa)
+```
+
+The ordering in fig 5 is what we expect: stage IV patients have `r fmt(summary(fit_sa)$conf.int["stageIV", 1], 1)` times the hazard of stage I, adjusted for age, and each year of age adds `r pct(summary(fit_sa)$conf.int["age", 1] - 1, 1)` to the hazard. But `cox.zph()` flags stage (p = `r fmt(cox.zph(fit_sa)$table["stage", "p"], 3)`): the stage effect is not constant over time. The right end of fig 5 rests on very few patients (at 10 years the stage IV curve is down to `r summary(km_st, times = 120)$n.risk[4]` of its `r sum(clin$stage == "IV", na.rm = TRUE)` patients), so the late part of these curves says little.
+
+#### A hazard ratio that changes over time: ER status
+
+```{r er-cox}
+fit_er <- coxph(Surv(os_months, os_event) ~ er, data = clin)
+round(summary(fit_er)$conf.int, 2)
+cox.zph(fit_er)
+```
+
+```{r er-fig, echo=FALSE, fig.cap="fig 6: left, overall survival by ER status; right, the scaled Schoenfeld residuals from cox.zph(), an estimate of the ER-positive log hazard ratio over time (solid) with its confidence band (dashed)", fig.height=4}
+par(mfrow = c(1, 2), mar = c(4, 4.5, 1, 1))
+plot(survfit(Surv(os_months, os_event) ~ er, data = clin), col = okabe[c("red", "blue")], lwd = 2,
+     las = 1, xlim = c(0, 150), xlab = "months since diagnosis", ylab = "proportion surviving", mark.time = TRUE)
+legend("bottomleft", c("ER negative", "ER positive"), col = okabe[c("red", "blue")], lwd = 2, bty = "n")
+plot(cox.zph(fit_er, transform = "identity"), resid = FALSE, lwd = 2, col = okabe["blue"], las = 1,
+     xlab = "months since diagnosis", ylab = "log HR, ER positive vs negative", xlim = c(0, 150))
+abline(h = 0, lty = 3, col = okabe["grey"])
+abline(h = coef(fit_er), lty = 2, col = okabe["red"])
+```
+
+The Cox model says ER status barely matters (HR `r fmt(summary(fit_er)$conf.int[1, 1], 2)`, p = `r fmt(summary(fit_er)$coefficients[1, 5], 2)`), and that is a misleading average. `cox.zph()` rejects proportional hazards (p = `r fmt(cox.zph(fit_er)$table["er", "p"], 3)`), and fig 6 shows why: ER-negative patients die more in the first years, ER-positive patients catch up later and the curves cross. This is a known pattern in breast cancer (ER-positive tumours recur late), and one constant hazard ratio cannot describe it. Splitting time into early and late, or reporting survival at fixed times, would.
+
+This is also why the TCGA Pan-Cancer Clinical Data Resource (Liu et al. 2018) advises caution with overall survival in TCGA breast cancer: the follow-up is too short for the late events. They recommend progression-free interval (PFI) or disease-free interval for this cohort. The cBioPortal table used here has overall survival and disease-free status; for real analyses, the TCGA-CDR endpoints are the place to start.
+
+#### The cutpoint trap on real genes
+
+Now the expression data. We keep the primary tumours (sample code 01), take $$\log_2(x+1)$$ of the RSEM values and keep genes with median log expression of at least 3.
+
+{% capture text-capture %}
+```{r load-expr}
+expr <- fread("data/brca_tcga_2020_data_RNA_Seq_v2_expression_median.txt")
+X <- as.matrix(expr[, -(1:2)])
+rownames(X) <- expr$Entrez_Gene_Id                       # symbols in this file are not all current
+symbol <- setNames(expr$Hugo_Symbol, expr$Entrez_Gene_Id)
+X <- X[, substr(colnames(X), 14, 15) == "01"]            # primary tumours
+colnames(X) <- substr(colnames(X), 1, 12)                # patient barcode
+pts <- intersect(clin$PATIENT_ID, colnames(X))
+clin_x <- clin[match(pts, PATIENT_ID)]
+X <- log2(X[, pts] + 1)
+X <- X[apply(X, 1, median) >= 3, ]
+rm(expr)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-load-expr" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+Rows are indexed by Entrez gene ID rather than symbol, because some symbols in this version of the file are out of date or wrong. Looking up TP53, FOXM1 and CCND1 by their Entrez IDs:
+
+```{r expr-symbols}
+symbol[c("7157", "2305", "595")]                         # Entrez IDs of TP53, FOXM1, CCND1
+c(genes = nrow(X), patients = ncol(X), deaths = sum(clin_x$os_event))
+```
+
+With `r format(nrow(clin_x), big.mark = ",")` patients and `r format(nrow(X), big.mark = ",")` genes the matrix product gets slow, so we use a shortcut: the "high" group at any cutpoint is always the top $$m$$ patients by expression, so $$\mathbf R^T \mathbf G$$ is a running sum of the rows of $$\mathbf R$$ after sorting patients by the gene. We build $$\mathbf R$$ and $$\mathbf D$$ once and check the fast version against the matrix version on TP53.
+
+```{r fast-scan}
+time <- clin_x$os_months; status <- clin_x$os_event
+tj <- sort(unique(time[status == 1]))
+R <- outer(time, tj, ">=") * 1
+D <- (outer(time, tj, "==") & status == 1) * 1
+probs <- seq(0.10, 0.90, by = 0.01)
+fast_scan <- function(x, R, D) {
+  cuts <- unique(quantile(x, probs, names = FALSE))
+  m <- colSums(outer(x, cuts, ">"))                     # size of the high group at each cutpoint
+  o <- order(x, decreasing = TRUE)
+  n1 <- t(matrixStats::colCumsums(R[o, ])[m, , drop = FALSE])
+  d1 <- t(matrixStats::colCumsums(D[o, ])[m, , drop = FALSE])
+  logrank_from_counts(n1, d1, colSums(R), colSums(D))
+}
+all.equal(fast_scan(X["7157", ], R, D)$p, logrank_scan(time, status, X["7157", ])$p)
+```
+
+The continuous Cox test can also be done for all genes at once. The score test (the test `coxph()` reports as "Score (logrank) test") compares each death's expression with the mean of its risk set: $$U = \sum_j \left( \sum_{i \text{ dies at } t_j} x_i - d_j \bar x_j \right)$$, with variance $$\sum_j d_j \, \mathrm{var}_j(x)$$ (Breslow ties).
+
+```{r score-all}
+score_test <- function(X, R, D) {
+  Xt <- t(X); nj <- colSums(R); dj <- colSums(D)
+  m <- crossprod(R, Xt) / nj                       # risk-set mean of each gene, J x genes
+  v <- crossprod(R, Xt^2) / nj - m^2
+  U <- colSums(Xt * rowSums(D)) - colSums(dj * m)
+  pchisq(U^2 / colSums(dj * v), 1, lower.tail = FALSE)
+}
+all.equal(unname(score_test(X["7157", , drop = FALSE], R, D)),
+          unname(summary(coxph(Surv(time, status) ~ X["7157", ], ties = "breslow"))$sctest["pvalue"]))
+```
+
+The minimum p-value over cutpoints only depends on the order of the patients, so for a gene without ties one permutation distribution serves every gene. We build it once from 999 shuffles, then run all three analyses on every gene: once with the real survival, and once with the survival shuffled across patients, which keeps the real expression and the real censoring but breaks any link between them (a real-data null).
+
+{% capture text-capture %}
+```{r genome-scan}
+cache <- "data/survival-analysis-r-cutpoint_scan.rds"
+if (!file.exists(cache)) {
+  set.seed(19)
+  null_minp <- replicate(999, min(fast_scan(sample(ncol(X)), R, D)$p))
+  shuffle <- sample(ncol(X))
+  run_all <- function(R, D) {
+    sc <- t(apply(X, 1, function(x) {
+      s <- fast_scan(x, R, D)
+      c(median_split = s$p[41], best_cut = min(s$p), best_pct = probs[which.min(s$p)] * 100,
+        best_hr = exp(s$log_hr[which.min(s$p)]))
+    }))
+    cbind(sc, continuous = score_test(X, R, D),
+          best_cut_perm = (1 + sapply(sc[, "best_cut"], function(p) sum(null_minp <= p))) / 1000)
+  }
+  saveRDS(list(null_minp = null_minp, shuffle = shuffle, real = run_all(R, D),
+               shuffled = run_all(R[shuffle, ], D[shuffle, ])), cache)
+}
+gs <- readRDS(cache)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-genome-scan" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+First, a few genes people ask about, with the real survival:
+
+```{r named-genes}
+genes <- c(TP53 = "7157", ESR1 = "2099", ERBB2 = "2064", MKI67 = "4288", FOXM1 = "2305")
+tab <- gs$real[genes, c("continuous", "median_split", "best_cut", "best_pct", "best_hr", "best_cut_perm")]
+rownames(tab) <- names(genes)
+round(tab, 4)
+```
+
+```{r named-inline, include=FALSE}
+nm <- tab
+```
+
+Read across a row and the trap is visible. TP53 mRNA is not associated with survival as a continuous variable (p = `r fmt(nm["TP53", "continuous"], 2)`) or at the median (p = `r fmt(nm["TP53", "median_split"], 2)`), but its best cutpoint, at the `r ordinal(nm["TP53", "best_pct"])` percentile, gives p = `r signif(nm["TP53", "best_cut"], 2)`, and the permutation-adjusted p-value of that search is `r fmt(nm["TP53", "best_cut_perm"], 2)`. A paper reporting the TP53 split would publish the raw number. Now the whole genome, with the real and the shuffled survival:
+
+```{r genome-table}
+share_sig <- function(m) c(continuous = mean(m[, "continuous"] < 0.05),
+                           median_split = mean(m[, "median_split"] < 0.05),
+                           best_cut = mean(m[, "best_cut"] < 0.05),
+                           best_cut_perm = mean(m[, "best_cut_perm"] < 0.05))
+round(rbind(real_survival = share_sig(gs$real), shuffled_survival = share_sig(gs$shuffled)), 3)
+```
+
+```{r genome-inline, include=FALSE}
+sr <- share_sig(gs$real); ss <- share_sig(gs$shuffled)
+top_null <- rownames(gs$shuffled)[which.min(gs$shuffled[, "best_cut"])]
+```
+
+With the survival shuffled, no gene can be related to survival, and the median split and the continuous model call `r pct(ss["median_split"], 1)` and `r pct(ss["continuous"], 1)` of genes significant. The best cutpoint calls `r pct(ss["best_cut"], 1)`, close to the `r pct(fpr["best_cut"], 1)` from the simulation: the inflation is a property of the search, not of the simulated data. The permutation-adjusted p-value brings it back to `r pct(ss["best_cut_perm"], 1)`. With the real survival, the best cutpoint calls `r pct(sr["best_cut"], 1)` of all expressed genes prognostic. Some of that is real (`r pct(sr["continuous"], 1)` of genes pass the continuous test, more than the `r pct(ss["continuous"], 1)` expected by chance), but most of it is the search.
+
+```{r shuffled-best-fig, echo=FALSE, fig.cap="fig 7: the best-looking gene after shuffling survival across patients, split at its best cutpoint; it cannot be related to survival", fig.height=4.2}
+x <- X[top_null, ]
+sh <- gs$shuffle
+s <- fast_scan(x, R[sh, ], D[sh, ])
+k <- which.min(s$p)
+cut_k <- quantile(x, probs, names = FALSE)[k]
+grp <- factor(x > cut_k, labels = c("low", "high"))
+par(mar = c(4, 4.5, 1, 1))
+plot(survfit(Surv(time[sh], status[sh]) ~ grp), col = okabe[c("blue", "red")], lwd = 2, las = 1,
+     xlim = c(0, 150), xlab = "months since diagnosis", ylab = "proportion surviving", mark.time = TRUE)
+legend("bottomleft", c(paste0(symbol[top_null], " low (n = ", sum(grp == "low"), ")"),
+                       paste0(symbol[top_null], " high (n = ", sum(grp == "high"), ")")),
+       col = okabe[c("blue", "red")], lwd = 2, bty = "n")
+legend("topright", paste0("log-rank p = ", signif(s$p[k], 2)), bty = "n")
+```
+
+Fig 7 is the gene with the smallest best-cutpoint p-value in the shuffled data, `r symbol[top_null]` (Entrez ID `r top_null`), with p = `r formatC(gs$shuffled[top_null, "best_cut"], format = "e", digits = 1)`. It is a clean, convincing KM plot of a gene with no relation to survival. Across `r format(nrow(X), big.mark = ",")` genes and 81 cutpoints each, plots like this are guaranteed to exist.
+
+### Conclusion
+
+Censored patients carry information: they survived at least until they were last seen. Dropping them or counting them as deaths biased the median survival down by `r pct(min(bias_med))` to `r pct(max(bias_med))` and pulled a true hazard ratio of 2 towards 1, and the size of the bias depended on how long the study ran. Kaplan-Meier, the log-rank test and the Cox model handle censoring through the risk set, and each is a few lines of R that match `survfit()`, `survdiff()` and `coxph()` exactly. In TCGA breast cancer, with `r pct(1 - mean(clin$os_event))` of patients censored and a median follow-up of about `r round(summary(fu)$table["median"] / 12, 1)` years, naive summaries are meaningless, the ER effect is not proportional, and the TCGA-CDR advises PFI or DFI over overall survival. For a gene, taking the best of 81 cutpoints called a gene with no effect significant in `r pct(fpr["best_cut"])` of simulated studies and in `r pct(ss["best_cut"])` of real TCGA genes once survival was shuffled, and it inflated the hazard ratio as well. The fix is cheap: keep the gene continuous in a Cox model, pre-specify the split if a KM figure is needed, and if the threshold itself is the question, report a p-value that accounts for the search (permutation or the Altman formula). Before trusting any TCGA survival result, check the censoring share, the median follow-up and the endpoint, and run `cox.zph()`.
+
+| Analysis of a gene's effect on survival | False positives at p < 0.05 (null gene) | When to use |
+|---|---|---|
+| continuous covariate in a Cox model | `r pct(fpr["continuous"], 1)` (simulated), `r pct(ss["continuous"], 1)` (TCGA, shuffled) | the default |
+| split at the median (or another pre-specified cut) | `r pct(fpr["median_split"], 1)`, `r pct(ss["median_split"], 1)` | for a KM figure; loses power |
+| best of 81 cutpoints, raw p-value | `r pct(fpr["best_cut"], 1)`, `r pct(ss["best_cut"], 1)` | never |
+| best cutpoint with corrected or permutation p-value | `r pct(mean(p_cor(null_reps[, "best_cut"]) < 0.05), 1)`, `r pct(ss["best_cut_perm"], 1)` | when a threshold itself is the question |
+
+### References:
+
+- Kaplan EL, Meier P. 1958. Nonparametric estimation from incomplete observations. Journal of the American Statistical Association 53:457–481. <https://doi.org/10.1080/01621459.1958.10501452>
+- Peto R, Peto J. 1972. Asymptotically efficient rank invariant test procedures. Journal of the Royal Statistical Society A 135:185–207. <https://doi.org/10.2307/2344317>
+- Cox DR. 1972. Regression models and life-tables. Journal of the Royal Statistical Society B 34:187–220. <https://doi.org/10.1111/j.2517-6161.1972.tb00899.x>
+- Grambsch PM, Therneau TM. 1994. Proportional hazards tests and diagnostics based on weighted residuals. Biometrika 81:515–526. <https://doi.org/10.1093/biomet/81.3.515>
+- Lausen B, Schumacher M. 1992. Maximally selected rank statistics. Biometrics 48:73–85. <https://doi.org/10.2307/2532740>
+- Altman DG, Lausen B, Sauerbrei W, Schumacher M. 1994. Dangers of using "optimal" cutpoints in the evaluation of prognostic factors. Journal of the National Cancer Institute 86:829–835. <https://doi.org/10.1093/jnci/86.11.829>
+- Hothorn T, Lausen B. 2003. On the exact distribution of maximally selected rank statistics. Computational Statistics & Data Analysis 43:121–137. <https://doi.org/10.1016/S0167-9473(02)00225-6>
+- Royston P, Altman DG, Sauerbrei W. 2006. Dichotomizing continuous predictors in multiple regression: a bad idea. Statistics in Medicine 25:127–141. <https://doi.org/10.1002/sim.2331>
+- Cancer Genome Atlas Network. 2012. Comprehensive molecular portraits of human breast tumours. Nature 490:61–70. <https://doi.org/10.1038/nature11412>
+- Liu J, Lichtenberg T, Hoadley KA, et al. 2018. An integrated TCGA Pan-Cancer Clinical Data Resource to drive high-quality survival outcome analytics. Cell 173:400–416. <https://doi.org/10.1016/j.cell.2018.02.052>
+- Cerami E, Gao J, Dogrusoz U, et al. 2012. The cBio cancer genomics portal: an open platform for exploring multidimensional cancer genomics data. Cancer Discovery 2:401–404. <https://doi.org/10.1158/2159-8290.CD-12-0095> (data: <https://github.com/cBioPortal/datahub>)
+- Therneau TM, Grambsch PM. 2000. Modeling Survival Data: Extending the Cox Model. Springer. <https://doi.org/10.1007/978-1-4757-3294-8>

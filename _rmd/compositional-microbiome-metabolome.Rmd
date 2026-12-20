@@ -1,0 +1,392 @@
+---
+lng_pair: id_compositional_microbiome_metabolome
+title: "Microbiome meets metabolome: spurious correlations from compositional data"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["multi-omics", "microbiome", "metabolomics", "compositional data", "correlation", "r"]
+img: ":compositional-microbiome-metabolome/metab-hits-1.png"
+date: 2023-09-25 09:00:00 -0600
+meta_modify_date: 2023-09-25 09:00:00 -0600
+meta_description: "Relative abundances sum to one, so independent taxa look correlated with each other and with metabolites. A simulation with known truth, log-ratios, and a test on the Franzosa 2019 IBD data."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+pct <- function(v, d = 0) paste0(formatC(100 * v, format = "f", digits = d), "%")
+```
+
+### Introduction
+
+<!-- outline-start -->A sequencing run gives us counts, but the number of reads says nothing about how many bacteria were in the sample, so we divide by the total and work with relative abundances. Every sample then sums to one. If one taxon doubles, the shares of all the others must go down, even if their real numbers did not change. Karl Pearson called the correlations this creates "spurious" in 1897, and they still end up in microbiome–metabolome papers.<!-- outline-end -->
+
+> If none of the taxa in a community are related, how many of their pairs look correlated after we turn counts into proportions? And what happens when we correlate those proportions with metabolites?
+
+In this post we simulate a community where we know the true absolute abundances, close it to proportions, and count the correlations that appear. Then we try the usual fixes (log-ratios, the centred log-ratio and proportionality), find where the centred log-ratio fails too, and run the same checks on a public inflammatory bowel disease (IBD) study with matched stool metagenomes and metabolomes.
+
+### Background
+
+We have $$n$$ samples and $$D$$ taxa. $$a_{ij}$$ is the true absolute abundance of taxon $$j$$ in sample $$i$$ (cells per gram, say), and $$T_i = \sum_j a_{ij}$$ is the total. Sequencing only gives us the proportions
+
+$$
+p_{ij} = \frac{a_{ij}}{T_i}, \qquad \sum_{j=1}^{D} p_{ij} = 1 .
+$$
+
+This step is called closure. Because every row sums to one, the sum has no variance, and the covariances of each taxon with all the others must cancel its own variance:
+
+$$
+0 = \mathrm{cov}\Big(p_j, \sum_k p_k\Big) = \mathrm{var}(p_j) + \sum_{k \ne j} \mathrm{cov}(p_j, p_k)
+\quad \Rightarrow \quad \sum_{k \ne j} \mathrm{cov}(p_j, p_k) = -\mathrm{var}(p_j) .
+$$
+
+#### Intuitive explanation of closure
+
+Every taxon has a fixed amount of negative covariance to share out among the others. If one taxon varies a lot (a dominant genus, or one that blooms in some samples), the others have to move against it, and that shows up as correlation, whatever the biology. Taking logs does not help: $$\log p_{ij} = \log a_{ij} - \log T_i$$, so every taxon now shares the same term $$\log T_i$$, and that shared term makes them look correlated with each other.
+
+#### Log-ratios
+
+Ratios do not depend on the total: $$p_{ij} / p_{ik} = a_{ij} / a_{ik}$$. Aitchison built compositional data analysis on this. Two tools from it:
+
+- the **centred log-ratio** (CLR), the log of each part relative to the geometric mean of all parts in the sample: $$\mathrm{clr}(p_{ij}) = \log p_{ij} - \frac{1}{D}\sum_k \log p_{ik}$$;
+- the **variance of the log-ratio** of two parts, $$\mathrm{vlr}(j, k) = \mathrm{var}(\log p_j - \log p_k)$$, which is 0 when two taxa stay in proportion. Lovell et al. (2015) and Erb and Notredame (2016) scale it into a proportionality coefficient that runs from -1 to 1, like a correlation:
+
+$$
+\rho_{jk} = 1 - \frac{\mathrm{vlr}(j, k)}{\mathrm{var}(\mathrm{clr}_j) + \mathrm{var}(\mathrm{clr}_k)} .
+$$
+
+### Simulating a community where nothing is correlated
+
+40 taxa in 200 samples. The log absolute abundances are independent normals with different means, so a few taxa are common and most are rare. One pair is planted: taxon 15 is taxon 14 times some noise, so these two are truly proportional. Everything else is independent.
+
+```{r sim}
+set.seed(2023)
+n <- 200; D <- 40
+mu <- sort(rnorm(D, 0, 1.5), decreasing = TRUE)          # a few taxa dominate
+logA <- sapply(mu, function(m) rnorm(n, m, 1))            # independent log absolute abundances
+logA[, 15] <- logA[, 14] + rnorm(n, 0, 0.3)               # the one real relationship
+colnames(logA) <- sprintf("t%02d", 1:D)
+A <- exp(logA)
+P <- A / rowSums(A)                                       # what sequencing gives us
+summary(apply(P, 1, max))                                 # share of the largest taxon per sample
+```
+
+The largest taxon takes a median of `r pct(median(apply(P, 1, max)))` of a sample. First the identity from the Background, checked by hand: each row of the covariance matrix of the proportions sums to zero.
+
+```{r identity}
+range(rowSums(cov(P)))
+round(cor(logA)[1:4, 1:4], 2)
+round(cor(P)[1:4, 1:4], 2)
+```
+
+The true abundances of taxa 1 to 4 are unrelated. As proportions, taxon 1, the most abundant, is negatively correlated with each of the next three.
+
+#### How many pairs look correlated?
+
+We correlate every pair of taxa on four scales: the true log abundance (which we never have in practice), the proportions, the log proportions and the CLR. Then we count the pairs with p < 0.05 among the 779 pairs that are truly independent. If a method is right, about 5% should pass by chance.
+
+```{r fpr}
+clr <- function(x) log(x) - rowMeans(log(x))
+r_to_p <- function(r, n) 2 * pt(abs(r) * sqrt((n - 2) / (1 - r^2)), n - 2, lower.tail = FALSE)
+null_pair <- upper.tri(diag(D)); null_pair[14, 15] <- FALSE
+scales <- list(true_log = logA, proportion = P, log_proportion = log(P), clr = clr(P))
+r_all <- lapply(scales, cor)
+data.frame(false_positive = sapply(r_all, function(r) pct(mean(r_to_p(r[null_pair], n) < 0.05), 1)),
+           mean_r = sapply(r_all, function(r) round(mean(r[null_pair]), 3)),
+           planted_pair_r = sapply(r_all, function(r) round(r[14, 15], 2)))
+```
+
+```{r pair-dens, echo=FALSE, fig.cap="fig 1: correlations of the 779 truly independent taxon pairs on each scale", fig.height=3.8}
+dd <- do.call(rbind, lapply(names(r_all), function(s) data.frame(scale = s, r = r_all[[s]][null_pair])))
+dd$scale <- factor(dd$scale, levels = names(r_all))
+ggplot(dd, aes(r, fill = scale)) +
+  geom_histogram(binwidth = 0.025, colour = "white") +
+  facet_wrap(~scale, nrow = 1) +
+  geom_vline(xintercept = 0, colour = "grey40") +
+  scale_fill_manual(values = c("#999999", "#E69F00", "#D55E00", "#0072B2"), guide = "none") +
+  labs(x = "Pearson correlation between two independent taxa", y = "pairs") +
+  theme_minimal(base_size = 12)
+```
+
+On the true scale `r pct(mean(r_to_p(r_all$true_log[null_pair], n) < 0.05), 1)` of the independent pairs pass, as they should. Proportions give `r pct(mean(r_to_p(r_all$proportion[null_pair], n) < 0.05), 1)`, and log proportions, the transformation most people would reach for next, give `r pct(mean(r_to_p(r_all$log_proportion[null_pair], n) < 0.05), 1)` (fig 1). The CLR is back near the nominal rate with `r pct(mean(r_to_p(r_all$clr[null_pair], n) < 0.05), 1)`. The planted pair is found on every scale; the problem is not missing the real relationship but all the fake ones next to it.
+
+#### Why log proportions are the worst
+
+All log proportions share the term $$-\log T_i$$. If a taxon is too small to move the total, its log proportion is its own variation plus the variation of $$\log T$$, which is the same for every taxon. For two such taxa the correlation should be about $$\mathrm{var}(\log T) / (\mathrm{var}(\log a_j) + \mathrm{var}(\log T))$$:
+
+```{r logT}
+logT <- log(rowSums(A))
+small <- 21:40                                            # taxa that barely move the total
+lp <- cor(log(P))[small, small]
+c(var_logT = var(logT),
+  predicted_r = var(logT) / (1 + var(logT)),              # var(log a_j) = 1 in the simulation
+  observed_median_r = median(lp[upper.tri(lp)]))
+```
+
+The prediction and the median observed correlation agree. The rare taxa look correlated with each other only because they are all divided by the same total, which is driven by the few dominant taxa.
+
+#### The CLR does not depend on the total
+
+The CLR of the proportions is exactly the CLR of the true abundances, because $$\log T_i$$ is subtracted from every part and then removed again with the mean:
+
+```{r clr-invariant}
+all.equal(clr(P), clr(A))
+```
+
+That is why the CLR's false-positive rate was close to 5%. Note that the CLR is not the true log abundance; it is the log abundance relative to the geometric mean of the sample. We will come back to that.
+
+### Adding metabolites
+
+Now two metabolites. `m1` is produced by taxon 1, the dominant one, and `m2` by taxon 20, a mid-sized one. Both follow the true abundance of their producer plus measurement noise. No other taxon has anything to do with either metabolite.
+
+```{r metab}
+set.seed(7)
+m1 <- logA[, "t01"] + rnorm(n, 0, 0.5)
+m2 <- logA[, "t20"] + rnorm(n, 0, 0.5)
+hits <- function(m, X, producer) {
+  r <- cor(m, X)[1, ]
+  c(r_producer = round(unname(r[producer]), 2), other_taxa_p05 = sum(r_to_p(r[-producer], n) < 0.05))
+}
+rbind(m1_true = hits(m1, logA, 1), m1_prop = hits(m1, P, 1), m1_clr = hits(m1, clr(P), 1),
+      m2_true = hits(m2, logA, 20), m2_prop = hits(m2, P, 20), m2_clr = hits(m2, clr(P), 20))
+```
+
+With proportions, the metabolite made by the dominant taxon is significantly correlated with `r hits(m1, P, 1)[2]` of the other `r D - 1` taxa, all of them unrelated (fig 2). Whenever taxon 1 is high, the others have a smaller share, so they look negatively associated with its product. On the CLR scale the count drops to `r hits(m1, clr(P), 1)[2]`, close to the 2 we expect by chance. For `m2`, the problem is the opposite: the real producer is found, but its correlation drops from `r hits(m2, logA, 20)[1]` to `r hits(m2, P, 20)[1]` on the proportion scale, because its share also depends on what all the other taxa did.
+
+```{r metab-fig, echo=FALSE, fig.cap="fig 2: metabolite m1, made by taxon 1, against taxon 2, which has nothing to do with it", fig.height=3.6}
+fd <- rbind(data.frame(scale = "proportion of taxon 2", x = P[, "t02"], m = m1),
+            data.frame(scale = "CLR of taxon 2", x = clr(P)[, "t02"], m = m1))
+fd$scale <- factor(fd$scale, levels = unique(fd$scale))
+ggplot(fd, aes(x, m)) +
+  geom_point(alpha = 0.5, colour = "#0072B2") +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = "#D55E00") +
+  facet_wrap(~scale, scales = "free_x") +
+  labs(x = NULL, y = "metabolite m1 (log)") +
+  theme_minimal(base_size = 12)
+```
+
+### Proportionality: comparing taxa without a reference
+
+For pairs of taxa there is a measure that does not depend on the total at all, the variance of the log-ratio. Written by hand:
+
+```{r vlr}
+vlr <- function(X) {
+  lx <- log(X)
+  outer(seq_len(ncol(X)), seq_len(ncol(X)), Vectorize(function(j, k) var(lx[, j] - lx[, k])))
+}
+all.equal(vlr(P), vlr(A))
+rho <- function(X) {
+  v <- apply(clr(X), 2, var)
+  1 - vlr(X) / outer(v, v, "+")
+}
+rho_P <- rho(P)
+c(planted_pair = rho_P[14, 15], highest_other = max(rho_P[null_pair]))
+```
+
+The log-ratio variance is identical on proportions and on true abundances, so whatever it finds is not caused by closure. The planted pair has $$\rho$$ = `r round(rho_P[14, 15], 2)`; the highest of the independent pairs reaches `r round(max(rho_P[null_pair]), 2)`. Proportionality is a stricter question than correlation (do two taxa keep the same ratio?), but its answer survives closure. The `propr` package by Quinn et al. (2017) computes it for thousands of features and gives false discovery rates by permutation.
+
+### When the CLR fails too
+
+The CLR worked above because one taxon at a time changed and the geometric mean of 40 taxa barely moved. In a real gut, groups of taxa move together: a guild that grows on the same fibre, or the many taxa that drop at once in dysbiosis. If such a guild is large, the geometric mean moves with it, and every taxon outside the guild moves the other way on the CLR scale.
+
+In this simulation a guild of $$g$$ taxa shares a hidden factor $$f$$, and a metabolite follows $$f$$. We count how many taxa *outside* the guild correlate with the metabolite at p < 0.05, for guilds of 1 to 20 of the 40 taxa, 50 times each.
+
+```{r guild}
+guild_sim <- function(g) {
+  f <- rnorm(n)
+  la <- sapply(mu, function(m) rnorm(n, m, 1))
+  guild <- sample(D, g)
+  la[, guild] <- la[, guild] + f
+  Pg <- exp(la) / rowSums(exp(la))
+  met <- f + rnorm(n, 0, 0.5)
+  out <- setdiff(seq_len(D), guild)
+  c(true_log = mean(r_to_p(cor(met, la[, out]), n) < 0.05),
+    proportion = mean(r_to_p(cor(met, Pg[, out]), n) < 0.05),
+    clr = mean(r_to_p(cor(met, clr(Pg)[, out]), n) < 0.05))
+}
+set.seed(2023)
+guild_sizes <- c(1, 2, 5, 10, 20)
+guild_fpr <- sapply(guild_sizes, function(g) rowMeans(replicate(50, guild_sim(g))))
+colnames(guild_fpr) <- paste0("guild_", guild_sizes)
+round(guild_fpr, 2)
+```
+
+```{r guild-fig, echo=FALSE, fig.cap="fig 3: share of taxa outside the guild that correlate with the guild's metabolite (p < 0.05)", fig.height=3.6}
+gd <- data.frame(guild = rep(guild_sizes, each = 3), scale = rep(rownames(guild_fpr), length(guild_sizes)),
+                 fpr = as.vector(guild_fpr))
+gd$scale <- factor(gd$scale, levels = c("true_log", "proportion", "clr"))
+ggplot(gd, aes(guild, fpr, colour = scale)) +
+  geom_line(linewidth = 1) + geom_point(size = 2) +
+  geom_hline(yintercept = 0.05, linetype = 2, colour = "grey50") +
+  scale_colour_manual(values = c(true_log = "#999999", proportion = "#E69F00", clr = "#0072B2")) +
+  scale_y_continuous(labels = function(x) pct(x)) +
+  labs(x = "taxa in the guild (out of 40)", y = "unrelated taxa called associated", colour = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+With a single producer the CLR is fine (`r pct(guild_fpr["clr", "guild_1"])`). With a guild of 10 taxa it calls `r pct(guild_fpr["clr", "guild_10"])` of the unrelated taxa associated, more than proportions do (`r pct(guild_fpr["proportion", "guild_10"])`), and with 20 it calls `r pct(guild_fpr["clr", "guild_20"])` (fig 3). This is not a bug. On the CLR scale those taxa really did go down *relative to the typical taxon*; they just did not go down in number. A CLR association answers "is this taxon high relative to the rest of the community?", and only absolute quantification (spike-ins, qPCR of the 16S gene or flow cytometry counts, as in Vandeputte et al. 2017) answers "are there more of them?".
+
+### Does it hold on real data?
+
+Franzosa et al. (2019) sequenced stool metagenomes and ran four LC-MS metabolomics methods on the same samples from people with Crohn's disease, ulcerative colitis and controls. I use the curated version of that study by Muller, Algavi and Borenstein (2022): genus-level relative abundances and metabolite tables with sample IDs already matched, from their GitHub repository at a commit from February 2023.
+
+{% capture text-capture %}
+```{r load}
+library(data.table)
+repo <- paste0("https://raw.githubusercontent.com/borenstein-lab/microbiome-metabolome-curated-data/",
+               "c0a50b9cbf14f1ca9c039cde13b35b564b161425/data/processed_data/FRANZOSA_IBD_2019/")
+for (f in c("genera.tsv", "mtb.tsv", "metadata.tsv")) {
+  dest <- file.path("data", paste0("franzosa_", f))
+  if (!file.exists(dest)) download.file(paste0(repo, f), dest)
+}
+meta <- fread("data/franzosa_metadata.tsv")
+g <- fread("data/franzosa_genera.tsv"); G <- as.matrix(g[, -1]); rownames(G) <- g$Sample
+m <- fread("data/franzosa_mtb.tsv");    M <- as.matrix(m[, -1]); rownames(M) <- m$Sample
+stopifnot(identical(rownames(G), meta$Sample), identical(rownames(M), meta$Sample))
+method <- sub("_Cluster.*", "", colnames(M))             # LC-MS method of each metabolite feature
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-load" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r data-dims}
+table(meta$Study.Group)
+dim(G); dim(M)
+summary(rowSums(G))                                       # genera: closed to 1
+sapply(split(seq_along(method), method), function(j) round(median(rowSums(M[, j]))))   # metabolites
+```
+
+Both tables are closed. The genera sum to one in every sample, and the metabolite features of each LC-MS method sum to one million: they were scaled to relative abundance as well. That matters more than it might seem, because the metabolite tables are dominated by a few features:
+
+```{r metab-top}
+top10_share <- sapply(split(seq_along(method), method), function(j)
+  median(apply(M[, j], 1, function(v) sum(sort(v, decreasing = TRUE)[1:10])) / 1e6))
+round(top10_share, 2)
+```
+
+In each method the 10 largest of about 2,000 features take `r pct(min(top10_share))` to `r pct(max(top10_share))` of the total. So both sides of a microbiome–metabolome correlation can carry closure.
+
+I keep the `r sum(colMeans(G) > 0.001)` genera with a mean relative abundance above 0.1%, replace zeros with half the smallest non-zero value, and close again. On the metabolite side I keep the named metabolites present in at least half the samples and log them. For a CLR version of the metabolites I compute the CLR within each LC-MS method, over all its features, and then keep the same named metabolites.
+
+```{r prep}
+keep <- colMeans(G) > 0.001
+Pg <- G[, keep]; colnames(Pg) <- sub(".*;g__", "", colnames(Pg))
+mean(Pg == 0)                                             # zeros left after filtering
+Pg <- Pg + min(Pg[Pg > 0]) / 2
+Pg <- Pg / rowSums(Pg)
+named <- !grepl(": NA$", colnames(M)) & colMeans(M > 0) >= 0.5
+Mpc <- M + min(M[M > 0]) / 2
+met_log <- log(Mpc[, named])
+met_clr <- do.call(cbind, lapply(split(seq_along(method), method), function(j) clr(Mpc[, j])))
+met_clr <- met_clr[, colnames(M)[named]]
+c(genera = ncol(Pg), metabolites = ncol(met_log))
+```
+
+#### Genus–metabolite associations on three scales
+
+Spearman correlation for every genus–metabolite pair, p-values from the t approximation, and Benjamini-Hochberg across all pairs. Spearman is popular here because it is "robust", but it is unchanged by any monotone transform of a single variable, so Spearman on proportions is the same as Spearman on log proportions and does nothing about closure.
+
+```{r assoc}
+spearman_q <- function(X, Y) {
+  r <- cor(X, Y, method = "spearman")
+  q <- matrix(p.adjust(r_to_p(r, nrow(X)), "BH"), nrow(r), dimnames = dimnames(r))
+  list(r = r, q = q)
+}
+a_prop <- spearman_q(Pg, met_log)
+a_clr <- spearman_q(clr(Pg), met_log)
+a_both <- spearman_q(clr(Pg), met_clr)
+sig <- sapply(list(proportion = a_prop, clr_genera = a_clr, clr_both = a_both), function(a) sum(a$q < 0.05))
+c(pairs = length(a_prop$q), sig)
+c(both_prop_and_clr = sum(a_prop$q < 0.05 & a_clr$q < 0.05),
+  opposite_sign = sum(a_prop$q < 0.05 & a_clr$q < 0.05 & sign(a_prop$r) != sign(a_clr$r)))
+```
+
+Of `r format(length(a_prop$q), big.mark = ",")` pairs, `r format(sig[["proportion"]], big.mark = ",")` are significant with genus proportions and `r format(sig[["clr_genera"]], big.mark = ",")` with genus CLR; taking the CLR of the metabolites as well gives `r format(sig[["clr_both"]], big.mark = ",")`. These counts are very high on every scale, because disease status moves hundreds of genera and metabolites at once and every pair inherits that; a real analysis would adjust for diagnosis. Here we only compare scales: the two use the same data and differ only in what each genus is measured relative to. Which genera do they disagree on?
+
+```{r per-genus}
+per_genus <- data.frame(genus = colnames(Pg), mean_share = colMeans(Pg),
+                        prop = rowMeans(a_prop$q < 0.05), clr = rowMeans(a_clr$q < 0.05))
+per_genus$gain <- per_genus$prop - per_genus$clr
+per_genus <- per_genus[order(-per_genus$gain), ]
+rownames(per_genus) <- NULL
+head(transform(per_genus, mean_share = pct(mean_share, 1), prop = pct(prop), clr = pct(clr), gain = pct(gain)), 6)
+tail(transform(per_genus, mean_share = pct(mean_share, 1), prop = pct(prop), clr = pct(clr), gain = pct(gain)), 4)
+```
+
+```{r metab-hits, echo=FALSE, fig.cap="fig 4: share of metabolites significantly associated with each genus, using genus proportions or genus CLR; point size is the mean relative abundance", fig.height=4.5}
+lab <- per_genus[c(1, 4, nrow(per_genus) - 0:2), ]
+ggplot(per_genus, aes(clr, prop)) +
+  geom_abline(slope = 1, intercept = 0, colour = "grey60", linetype = 2) +
+  geom_point(aes(size = mean_share), alpha = 0.6, colour = "#0072B2") +
+  geom_text(data = lab, aes(label = genus), size = 3.2, hjust = -0.15, vjust = 0.5) +
+  scale_size_continuous(range = c(1, 6), guide = "none") + expand_limits(x = 0.78) +
+  scale_x_continuous(labels = function(x) pct(x)) + scale_y_continuous(labels = function(x) pct(x)) +
+  labs(x = "metabolites associated, genus CLR", y = "metabolites associated, genus proportion") +
+  theme_minimal(base_size = 12)
+```
+
+Both lists are led by rare genera, with a mean share of 0.1 to 0.4%. Some are associated with half the metabolites on one scale and almost none on the other (fig 4). Since one scale is relative to the total and the other to the geometric mean, the reference must be doing it. The CLR's reference is the mean log proportion of the sample, and for a fixed number of genera that is a measure of how even the community is:
+
+```{r why}
+log_gm <- rowMeans(log(Pg))                               # what the CLR subtracts
+shannon <- -rowSums(G * log(ifelse(G > 0, G, 1)))
+signif(c(cor_with_shannon = cor(log_gm, shannon, method = "spearman"),
+         p_diagnosis = kruskal.test(log_gm ~ meta$Study.Group)$p.value,
+         metabolites_assoc = mean(spearman_q(cbind(log_gm), met_log)$q < 0.05)), 2)
+round(tapply(log_gm, meta$Study.Group, median), 2)
+shown <- c(head(per_genus$genus, 4), tail(per_genus$genus, 4))
+round(data.frame(row.names = shown, gain = per_genus$gain[match(shown, per_genus$genus)],
+                 r_logprop_gm = cor(log(Pg[, shown]), log_gm, method = "spearman")[, 1],
+                 r_clr_gm = cor(clr(Pg)[, shown], log_gm, method = "spearman")[, 1]), 2)
+```
+
+The geometric mean of a sample tracks its Shannon diversity (rank correlation `r round(cor(log_gm, shannon, method = "spearman"), 2)`). It is lower in Crohn's disease and ulcerative colitis than in controls, and on its own it is associated with `r pct(mean(spearman_q(cbind(log_gm), met_log)$q < 0.05))` of the metabolites. The genera that lose associations under the CLR are the ones whose share rises and falls with diversity; subtracting the geometric mean removes exactly that signal. The genera that gain associations have a share that follows diversity weakly or not at all, so their CLR is mostly minus the geometric mean, a diversity score with the sign flipped. This is the guild situation from the simulation: in IBD a large part of the community moves together, and neither reference stays still. Neither scale tells us which genus–metabolite pairs are real; they answer different relative questions, and they disagree on `r format(sum((a_prop$q < 0.05) != (a_clr$q < 0.05)), big.mark = ",")` pairs.
+
+#### A test with a known answer: drop one genus
+
+We do not know the true associations in this study, but we do know one thing that must hold. Whether genus A is associated with metabolite m cannot depend on whether genus B is in the table. Genera get dropped all the time, by a prevalence filter, by a database update or because they are "contaminants". So we remove one genus, close the table again, and count how many of the other genus–metabolite calls change.
+
+```{r drop-one}
+drop_test <- function(genus) {
+  j <- which(colnames(Pg) == genus)
+  Pd <- Pg[, -j] / rowSums(Pg[, -j])
+  out <- c(max_share = max(Pg[, j]))
+  for (s in c("proportion", "clr")) {
+    f <- if (s == "proportion") identity else clr
+    before <- spearman_q(f(Pg)[, -j], met_log); after <- spearman_q(f(Pd), met_log)
+    out[paste0(s, "_changed")] <- sum((before$q < 0.05) != (after$q < 0.05))
+    out[paste0(s, "_max_dr")] <- max(abs(before$r - after$r))
+  }
+  out
+}
+drops <- c("Escherichia", "Blautia_A", "Bacteroides", "Akkermansia")
+drop_tab <- t(sapply(drops, drop_test))
+round(drop_tab, 2)
+```
+
+The answer should be zero changes. With proportions, dropping one genus changes `r format(min(drop_tab[, "proportion_changed"]), big.mark = ",")` to `r format(max(drop_tab[, "proportion_changed"]), big.mark = ",")` significance calls involving *other* genera. With the CLR it changes `r min(drop_tab[, "clr_changed"])` to `r max(drop_tab[, "clr_changed"])`, fewer but still not zero, because the geometric mean the CLR is relative to also lost a member. Escherichia, which reaches `r pct(drop_tab["Escherichia", "max_share"])` of some samples, and Blautia_A, the most abundant genus, move the most proportion calls. Only log-ratios between two named genera would give exactly zero, because the third genus never enters them.
+
+### Conclusion
+
+Relative abundances are not abundances. Closing a table to proportions forces the taxa to share a fixed amount of negative covariance, so independent taxa look correlated with each other, and with any metabolite made by a dominant or blooming taxon. Logging the proportions makes it worse, and Spearman correlation does not change anything. The centred log-ratio removes the dependence on the total and brings the false-positive rate back to nominal when taxa vary on their own, but it measures abundance relative to the geometric mean, so it fails in the same way when a large group of taxa moves together. In the IBD data, proportions and the CLR disagreed on `r format(sum((a_prop$q < 0.05) != (a_clr$q < 0.05)), big.mark = ",")` genus–metabolite pairs, mostly because community diversity drops with disease and moves the CLR's reference, and removing a single genus from the table changed up to `r format(max(drop_tab[, "proportion_changed"]), big.mark = ",")` of the other calls with proportions. Metabolite tables scaled to a total are compositional too.
+
+What to do on Monday: correlate CLR-transformed taxa (after a deliberate zero replacement), and say in the paper that the associations are relative; use proportionality or log-ratios between named taxa when the question is about pairs of taxa; check whether your metabolite table was normalised to a total; and if the claim is about how many bacteria there are, measure the load.
+
+| Scale | Measures | Independent taxa (simulation) | A guild of 10 of 40 moves | Removing another genus |
+|---|---|---|---|---|
+| proportion | share of the sample | `r pct(mean(r_to_p(r_all$proportion[null_pair], n) < 0.05))` false positives | `r pct(guild_fpr["proportion", "guild_10"])` of unrelated taxa | changes many calls |
+| log proportion | share of the sample, logged | `r pct(mean(r_to_p(r_all$log_proportion[null_pair], n) < 0.05))` false positives | (as proportion) | (as proportion; Spearman is identical) |
+| CLR | abundance relative to the geometric mean | `r pct(mean(r_to_p(r_all$clr[null_pair], n) < 0.05))` false positives | `r pct(guild_fpr["clr", "guild_10"])` of unrelated taxa | changes a few calls |
+| log-ratio of two taxa, proportionality | whether two taxa keep their ratio | not affected by closure | not affected | no change |
+| absolute abundance (spike-in, qPCR, flow cytometry) | how many cells | `r pct(mean(r_to_p(r_all$true_log[null_pair], n) < 0.05))` false positives | `r pct(guild_fpr["true_log", "guild_10"])` of unrelated taxa | no change |
+
+### References:
+
+- Pearson K. 1897. Mathematical contributions to the theory of evolution. On a form of spurious correlation which may arise when indices are used in the measurement of organs. Proceedings of the Royal Society of London 60:489–498. <https://doi.org/10.1098/rspl.1896.0076>
+- Aitchison J. 1982. The statistical analysis of compositional data. Journal of the Royal Statistical Society B 44:139–160. <https://doi.org/10.1111/j.2517-6161.1982.tb01195.x>
+- Friedman J, Alm EJ. 2012. Inferring correlation networks from genomic survey data. PLoS Computational Biology 8:e1002687. <https://doi.org/10.1371/journal.pcbi.1002687>
+- Lovell D, Pawlowsky-Glahn V, Egozcue JJ, Marguerat S, Bähler J. 2015. Proportionality: a valid alternative to correlation for relative data. PLoS Computational Biology 11:e1004075. <https://doi.org/10.1371/journal.pcbi.1004075>
+- Erb I, Notredame C. 2016. How should we measure proportionality on relative gene expression data? Theory in Biosciences 135:21–36. <https://doi.org/10.1007/s12064-015-0220-8>
+- Quinn TP, Richardson MF, Lovell D, Crowley TM. 2017. propr: an R-package for identifying proportionally abundant features using compositional data analysis. Scientific Reports 7:16252. <https://doi.org/10.1038/s41598-017-16520-0>
+- Gloor GB, Macklaim JM, Pawlowsky-Glahn V, Egozcue JJ. 2017. Microbiome datasets are compositional: and this is not optional. Frontiers in Microbiology 8:2224. <https://doi.org/10.3389/fmicb.2017.02224>
+- Vandeputte D, Kathagen G, D'hoe K, et al. 2017. Quantitative microbiome profiling links gut community variation to microbial load. Nature 551:507–511. <https://doi.org/10.1038/nature24460>
+- Franzosa EA, Sirota-Madi A, Avila-Pacheco J, et al. 2019. Gut microbiome structure and metabolic activity in inflammatory bowel disease. Nature Microbiology 4:293–305. <https://doi.org/10.1038/s41564-018-0306-4>
+- Muller E, Algavi YM, Borenstein E. 2022. The gut microbiome-metabolome dataset collection: a curated resource for integrative meta-analysis. npj Biofilms and Microbiomes 8:79. <https://doi.org/10.1038/s41522-022-00345-5> (data: <https://github.com/borenstein-lab/microbiome-metabolome-curated-data>)

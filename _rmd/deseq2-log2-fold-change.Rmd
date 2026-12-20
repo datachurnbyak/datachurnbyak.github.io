@@ -1,0 +1,544 @@
+---
+lng_pair: id_deseq2_log2_fold_change
+title: "What DESeq2's log2 fold change is (and why it can disagree with your normalized counts)"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["rna-seq", "differential expression", "DESeq2", "fold change shrinkage", "apeglm", "r"]
+img: ":deseq2-log2-fold-change/ratio-vs-coef-fig-1.png"
+date: 2026-12-12 09:00:00 -0600
+meta_modify_date: 2026-12-12 09:00:00 -0600
+meta_description: "DESeq2's log2 fold change is a model coefficient, not a ratio of mean normalized counts. When they disagree, why low counts give wild LFCs, and which shrinkage to use."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+pct <- function(v, d = 0) paste0(formatC(100 * v, format = "f", digits = d), "%")
+fmt <- function(v) format(v, big.mark = ",")
+r2 <- function(v) formatC(v, format = "f", digits = 2)
+okabe <- c("#E69F00", "#56B4E9", "#009E73", "#0072B2", "#D55E00", "#CC79A7", "#999999")
+```
+
+### Introduction
+
+<!-- outline-start -->The `log2FoldChange` column of a DESeq2 results table is a coefficient of a negative binomial model, not the log ratio of the mean normalized counts of two groups. Most of the time the two agree, which is why it is a surprise when they do not: a gene with higher normalized counts in the treated group can get a negative fold change, and a gene with a handful of reads can get the largest fold change in the table.<!-- outline-end --> These questions come up again and again on Biostars, Stack Overflow and the Bioconductor support site:
+
+> How do I interpret log2 fold change? Why does DESeq2 give a negative log2 fold change when the normalized counts are higher? Why are the biggest fold changes all genes with almost no reads? Should I use apeglm, ashr or normal shrinkage? How do I shrink a pairwise comparison when I have three groups? And how do I read the dispersion plot?
+
+In this post we simulate counts where we know the true fold change of every gene, and an unbalanced batch effect on top. We compare the ratio of mean normalized counts with DESeq2's coefficient, fit the same model by hand with `glm()` to see what the coefficient is, look at the fold changes of low-count genes, and score the three shrinkage estimators against the truth. We read the dispersion plot on data where the true dispersions are known, and go through the coef-versus-contrast question for designs with more than two groups. Then we check it on the `airway` RNA-seq data.
+
+### Background
+
+DESeq2 (Love, Huber and Anders 2014) models the count $$K_{ij}$$ of gene $$i$$ in sample $$j$$ as negative binomial with mean $$\mu_{ij}$$ and dispersion $$\alpha_i$$:
+
+$$
+K_{ij} \sim \mathrm{NB}(\mu_{ij}, \alpha_i), \qquad \mathrm{Var}(K_{ij}) = \mu_{ij} + \alpha_i \mu_{ij}^2 ,
+$$
+
+$$
+\mu_{ij} = s_j \, q_{ij}, \qquad \log_2 q_{ij} = \sum_r x_{jr} \, \beta_{ir} .
+$$
+
+$$s_j$$ is the size factor of sample $$j$$ (what `counts(dds, normalized = TRUE)` divides by), $$q_{ij}$$ is the expected normalized count, $$x_{jr}$$ is row $$j$$ of the design matrix built from the design formula, and $$\beta_{ir}$$ are the coefficients. With the design `~ batch + cond`, the coefficient `cond_B_vs_A` is the $$\beta$$ that multiplies the column "sample is in group B". This $$\beta$$ is the `log2FoldChange`: by default (since DESeq2 1.16) it is the maximum likelihood estimate (MLE), without any shrinkage.
+
+The number people compute by hand from the normalized counts is something else:
+
+$$
+\mathrm{ratio}_i = \log_2 \frac{\bar{q}_{iB}}{\bar{q}_{iA}}, \qquad \bar{q}_{ig} = \text{mean of } K_{ij}/s_j \text{ over the samples in group } g .
+$$
+
+**Shrinkage.** `lfcShrink()` replaces the MLE $$\hat\beta_i$$ by the mode or mean of a posterior, $$p(\beta_i \mid \text{data}) \propto L(\beta_i) \, p(\beta_i)$$, where the prior $$p(\beta_i)$$ is estimated from all genes. `normal` uses a normal prior (the original DESeq2 estimator), `apeglm` (Zhu, Ibrahim and Love 2019) a heavy-tailed Cauchy prior, and `ashr` (Stephens 2017) a mixture of normals centred at 0, fitted to the MLEs and their standard errors.
+
+#### Intuitive explanation of the log2 fold change
+
+A coefficient in a model with several terms is a comparison **with the other terms held fixed**. In `~ batch + cond` the `cond` coefficient compares B with A within a batch, and averages that comparison over the batches. The ratio of means pools all B samples and all A samples, whatever batch they came from. When every batch has the same mix of A and B, the batch effect falls out of both. When batch 2 has mostly B samples, the B mean is mostly batch 2, the A mean is mostly batch 1, and the ratio of means is the condition effect plus most of the batch effect. The coefficient is not.
+
+The second thing to keep in mind is that $$\hat\beta$$ is an estimate with a standard error. For a gene with five reads the standard error is huge, so the estimate can be anywhere; the p-value knows this, the fold change column does not. Shrinkage puts that uncertainty back into the fold change.
+
+### Simulating counts where we know the answer
+
+8,000 genes and 12 samples in two batches. The design is unbalanced on purpose: batch 1 has five A samples and one B sample, batch 2 has one A and five B. Every gene has its own batch effect (normal, sd 1 on the log2 scale), 20% of the genes are DE with a true log2 fold change drawn from a normal with sd 1.5, and the rest have a true fold change of exactly 0. Mean counts come from a wide log-normal, so there are many genes with a handful of reads. The dispersion of each gene scatters around a trend that falls with the mean, the shape DESeq2 assumes.
+
+```{r sim}
+set.seed(2026)
+m <- 8000
+genes <- sprintf("g%04d", 1:m)
+mu0 <- setNames(exp(rnorm(m, log(40), 2)), genes)            # baseline mean count
+de <- setNames(runif(m) < 0.2, genes)
+lfc_true <- setNames(ifelse(de, rnorm(m, 0, 1.5), 0), genes)  # B vs A, log2
+batch_true <- setNames(rnorm(m, 0, 1), genes)                 # batch 2 vs batch 1, log2
+disp_true <- setNames((0.04 + 1.5 / mu0) * exp(rnorm(m, 0, 0.5)), genes)
+cd <- data.frame(batch = factor(rep(c("b1", "b2"), each = 6)),
+                 cond  = factor(rep(c("A", "B", "A", "B"), c(5, 1, 1, 5))),
+                 row.names = sprintf("s%02d", 1:12))
+sf <- exp(rnorm(12, 0, 0.25))                                 # library sizes differ
+log2_mu <- outer(lfc_true, as.numeric(cd$cond == "B")) + outer(batch_true, as.numeric(cd$batch == "b2"))
+counts <- matrix(rnbinom(m * 12, mu = outer(mu0, sf) * 2^log2_mu, size = 1 / disp_true), m,
+                 dimnames = list(genes, rownames(cd)))
+table(cd$batch, cd$cond)
+summary(rowMeans(counts))
+```
+
+Half the genes have a mean count below `r round(median(rowMeans(counts)), 1)`, and `r fmt(sum(rowMeans(counts) < 5))` have a raw mean count below 5.
+
+### The coefficient and the ratio of mean normalized counts
+
+We fit the right model, with the batch in the design:
+
+```{r fit}
+library(DESeq2)
+dds <- DESeqDataSetFromMatrix(counts, cd, ~ batch + cond)
+dds <- DESeq(dds, quiet = TRUE)
+resultsNames(dds)
+res <- results(dds, name = "cond_B_vs_A")
+mcols(res)$description[2]
+```
+
+The description line says what the column is: the MLE of the log2 fold change of B over A. Now the number from the normalized counts, and both against the truth for the genes with a mean count above 20 (so that low counts do not muddy this part):
+
+```{r mean-ratio}
+nc <- counts(dds, normalized = TRUE)
+isB <- dds$cond == "B"
+ratio <- log2(rowMeans(nc[, isB]) / rowMeans(nc[, !isB]))
+expressed <- res$baseMean > 20 & is.finite(ratio)
+rmse <- function(est, keep) sqrt(mean((est - lfc_true)[keep]^2, na.rm = TRUE))
+sum(expressed)
+round(c(RMSE_ratio_of_means = rmse(ratio, expressed), RMSE_DESeq2_coefficient = rmse(res$log2FoldChange, expressed)), 3)
+opp <- expressed & sign(ratio) != sign(res$log2FoldChange) &
+  abs(ratio) > 0.5 & abs(res$log2FoldChange) > 0.5
+closer <- abs(res$log2FoldChange - lfc_true) < abs(ratio - lfc_true)
+c(opposite_signs = sum(opp), coefficient_closer_to_truth = sum(opp & closer),
+  truly_DE = sum(opp & de), significant = sum(opp & res$padj < 0.1, na.rm = TRUE))
+```
+
+The ratio of means is off from the truth by `r r2(rmse(ratio, expressed))` on the log2 scale (root mean squared error), the coefficient by `r r2(rmse(res$log2FoldChange, expressed))`. In `r sum(opp)` genes the two have opposite signs and both are larger than 0.5 in size. The coefficient is the closer of the two to the truth in `r sum(opp & closer)` of them. Most of these genes (`r sum(opp & !de)`) are not DE at all: the batch effect alone gives them a ratio of means beyond $$\pm 0.5$$, and the coefficient, which is noisy with a single B sample in batch 1 and a single A sample in batch 2, lands on the other side of 0. `r sum(opp & res$padj < 0.1, na.rm = TRUE)` of them are significant at 10% FDR. Fig 1 shows where the error of the ratio comes from: it moves with the gene's batch effect.
+
+```{r ratio-vs-coef-fig, echo=FALSE, fig.cap="fig 1: ratio of mean normalized counts (left) and DESeq2's coefficient (right) against the true log2 fold change, genes with mean count above 20 (simulation); colour is the gene's batch effect", fig.height=4.2}
+fd <- rbind(data.frame(est = "ratio of mean normalized counts", truth = lfc_true, value = ratio, batch = batch_true),
+            data.frame(est = "DESeq2 log2FoldChange (~ batch + cond)", truth = lfc_true, value = res$log2FoldChange, batch = batch_true))
+fd <- fd[rep(expressed, 2), ]
+fd$est <- factor(fd$est, levels = unique(fd$est))
+ggplot(fd, aes(truth, value, colour = pmax(pmin(batch, 2), -2))) +
+  geom_abline(slope = 1, intercept = 0, colour = "grey40", linetype = 2) +
+  geom_point(size = 0.6, alpha = 0.7) + facet_wrap(~est) +
+  scale_colour_gradient2(low = okabe[4], mid = "grey85", high = okabe[5], midpoint = 0) +
+  labs(x = "true log2 fold change", y = "estimate", colour = "batch effect\n(log2)") +
+  theme_minimal(base_size = 12)
+```
+
+The most useful genes to look at are the ones where the coefficient gets it right and the ratio of means does not: truly DE, called at padj below 0.05, with the true sign in the coefficient and the wrong sign in the ratio of means. Of those, here is the one with the largest ratio of means among those whose coefficient is within 0.25 of the truth:
+
+```{r one-gene}
+cand <- which(de & expressed & res$padj < 0.05 & sign(ratio) != sign(lfc_true) &
+                sign(res$log2FoldChange) == sign(lfc_true))
+length(cand)
+near <- cand[abs(res$log2FoldChange[cand] - lfc_true[cand]) < 0.25]
+g <- names(near)[which.max(abs(ratio[near]))]
+round(nc[g, ])
+round(tapply(nc[g, ], list(cd$batch, cd$cond), mean))      # mean normalized count, batch x condition
+round(c(truth = lfc_true[[g]], DESeq2 = res[g, "log2FoldChange"], ratio_of_means = ratio[[g]],
+        batch_effect = batch_true[[g]]), 2)
+```
+
+This is the forum question in one gene. The mean normalized count of B is `r ifelse(ratio[[g]] > 0, "higher", "lower")` than that of A, but within each batch B is `r ifelse(res[g, "log2FoldChange"] > 0, "higher", "lower")` than A. The B mean is made almost entirely of batch 2 samples, and this gene has `r round(2^batch_true[[g]], 1)` times as many reads in batch 2. DESeq2 reports the within-batch answer, `r r2(res[g, "log2FoldChange"])`, close to the true `r r2(lfc_true[[g]])`. There are `r length(cand)` truly DE genes like this, called by DESeq2 in the right direction while their normalized counts point the other way.
+
+### Why it happens: the coefficient by hand
+
+The coefficient is nothing more than a negative binomial GLM with the size factors as an offset, so `glm()` with `MASS::negative.binomial()` gives the same number, if we fix the dispersion at DESeq2's final estimate. We fit the gene above with the full design and with the condition alone (for the second fit, DESeq2 is also run with `~ cond`):
+
+```{r by-hand-glm}
+library(MASS)
+dds_cond <- DESeq(DESeqDataSetFromMatrix(counts, cd, ~ cond), quiet = TRUE)
+res_cond <- results(dds_cond, name = "cond_B_vs_A")
+y <- counts[g, ]
+off <- log(sizeFactors(dds))                                 # same size factors in both fits
+fit_full <- glm(y ~ batch + cond + offset(off), data = cd,
+                family = negative.binomial(1 / dispersions(dds)[match(g, rownames(dds))]))
+fit_cond <- glm(y ~ cond + offset(off), data = cd,
+                family = negative.binomial(1 / dispersions(dds_cond)[match(g, rownames(dds))]))
+round(rbind(`~ batch + cond` = c(glm = coef(fit_full)[["condB"]] / log(2), DESeq2 = res[g, "log2FoldChange"]),
+            `~ cond`         = c(glm = coef(fit_cond)[["condB"]] / log(2), DESeq2 = res_cond[g, "log2FoldChange"])), 4)
+```
+
+`glm()` works on the natural log scale, so dividing by $$\log 2$$ turns its coefficient into DESeq2's. The two agree to the fourth decimal (DESeq2 adds a tiny ridge penalty to keep the fit stable). And with `~ cond` alone the coefficient is the ratio of means: for a single two-level factor the maximum likelihood equations make the fitted group mean equal to the mean of the normalized counts when the size factors are equal, and close to it when they are not. Over all expressed genes:
+
+```{r cond-only}
+d_cond <- (res_cond$log2FoldChange - ratio)[expressed]
+round(c(correlation = cor(res_cond$log2FoldChange[expressed], ratio[expressed]),
+        median_abs_difference = median(abs(d_cond)), max_abs_difference = max(abs(d_cond))), 4)
+```
+
+So "DESeq2's fold change disagrees with my normalized counts" almost always means "my design has more than one term". How big is the disagreement? In expectation the mean of group B is $$\frac{1}{6} q 2^{\beta} + \frac{5}{6} q 2^{\beta + \gamma}$$, where $$\gamma$$ is the batch effect, and the mean of group A is $$\frac{5}{6} q + \frac{1}{6} q 2^{\gamma}$$. Their log ratio is
+
+$$
+\mathrm{ratio} \approx \beta + \log_2 \frac{1 + 5 \cdot 2^{\gamma}}{5 + 2^{\gamma}} .
+$$
+
+The second term is the bias: about $$\pm 0.65$$ for a batch effect of $$\pm 1$$. We can check it gene by gene:
+
+```{r bias-formula}
+bias_pred <- log2((1 + 5 * 2^batch_true) / (5 + 2^batch_true))
+fit_bias <- lm(I(ratio - lfc_true) ~ bias_pred, subset = expressed)
+round(c(coef(fit_bias), R2 = summary(fit_bias)$r.squared,
+        cor_coefficient_error = cor((res$log2FoldChange - lfc_true)[expressed], bias_pred[expressed])), 3)
+```
+
+The formula explains `r pct(summary(fit_bias)$r.squared)` of the variance of the ratio's error, with a slope of `r r2(coef(fit_bias)[2])`. The error of the coefficient is not related to the batch effect at all (correlation `r r2(cor((res$log2FoldChange - lfc_true)[expressed], bias_pred[expressed]))`).
+
+### Low counts: big fold changes that mean nothing
+
+Now all genes, including those with almost no reads. The error of the MLE by mean count:
+
+```{r low-counts}
+bin <- cut(res$baseMean, c(0, 5, 20, 100, Inf), include.lowest = TRUE,
+           labels = c("below 5", "5-20", "20-100", "over 100"))
+data.frame(genes = as.vector(table(bin)),
+           RMSE = round(tapply((res$log2FoldChange - lfc_true)^2, bin, function(v) sqrt(mean(v, na.rm = TRUE))), 2),
+           median_lfcSE = round(tapply(res$lfcSE, bin, median, na.rm = TRUE), 2),
+           max_abs_LFC = round(tapply(abs(res$log2FoldChange), bin, max, na.rm = TRUE), 1))
+top100 <- order(-abs(res$log2FoldChange))[1:100]
+c(top_100_by_abs_LFC_with_mean_below_5 = sum(res$baseMean[top100] < 5), not_DE = sum(!de[top100]))
+```
+
+The error of the MLE is `r r2(sqrt(mean((res$log2FoldChange - lfc_true)[bin == "below 5"]^2, na.rm = TRUE)))` log2 units for genes with a mean count below 5 and `r r2(sqrt(mean((res$log2FoldChange - lfc_true)[bin == "over 100"]^2, na.rm = TRUE)))` above 100. Ranking genes by fold change, as people do for a "top genes" list or a heatmap, favours the low-count genes: `r sum(res$baseMean[top100] < 5)` of the 100 largest fold changes belong to genes with a mean count below 5, though they are only `r pct(mean(bin == "below 5"))` of all genes, and `r sum(!de[top100])` of the 100 are not DE at all. Here is the largest fold change among the null genes with a mean below 5, leaving aside three genes with fold changes near $$\pm 20$$ that we come back to below:
+
+```{r low-gene}
+lg_all <- !de & res$baseMean < 5 & abs(res$log2FoldChange) < 10
+lg <- rownames(res)[which.max(abs(res$log2FoldChange) * lg_all)]
+counts[lg, ]
+round(c(baseMean = res[lg, "baseMean"], LFC = res[lg, "log2FoldChange"], lfcSE = res[lg, "lfcSE"],
+        pvalue = res[lg, "pvalue"], truth = lfc_true[[lg]]), 3)
+```
+
+A log2 fold change of `r r2(res[lg, "log2FoldChange"])` (a `r round(2^abs(res[lg, "log2FoldChange"]))`-fold change) from `r sum(counts[lg, ])` reads in total. The standard error, `r r2(res[lg, "lfcSE"])`, says it all, and the p-value is `r r2(res[lg, "pvalue"])`. The fold change column on its own does not carry that warning. Fig 2 shows the error of the MLE against the mean count: a funnel that opens towards the low counts, for DE and null genes alike.
+
+```{r ma-mle-fig, echo=FALSE, fig.cap="fig 2: error of DESeq2's unshrunken log2 fold change (estimate minus truth) against the mean count (simulation); orange genes are truly DE, triangles are errors beyond 6 drawn at the edge", fig.height=4}
+err_df <- function(k) {
+  d <- data.frame(method = k, mean = res$baseMean, err = est_all[, k] - lfc_true, de = de)
+  d <- d[!is.na(d$err), ]
+  d$cut <- abs(d$err) > 6
+  d$err <- pmax(pmin(d$err, 6), -6)
+  d
+}
+err_plot <- function(d) {
+  ggplot(d[order(d$de), ], aes(mean, err, colour = de, shape = cut)) +
+    geom_hline(yintercept = 0, colour = "grey40") +
+    geom_point(size = 0.7, alpha = 0.7) + scale_x_log10() +
+    scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 17), guide = "none") +
+    scale_colour_manual(values = c(`FALSE` = "grey50", `TRUE` = okabe[1]), labels = c("not DE", "DE")) +
+    coord_cartesian(ylim = c(-6, 6)) +
+    labs(x = "mean normalized count (log scale)", y = "estimate minus true log2 FC", colour = NULL) +
+    theme_minimal(base_size = 12) + theme(legend.position = "top")
+}
+est_all <- cbind(MLE = res$log2FoldChange)
+err_plot(err_df("MLE"))
+```
+
+### Shrinkage, scored against the truth
+
+#### Steps:
+
+##### 1. Shrink with each of the three estimators
+
+All three take the fitted `dds` and the name of the coefficient. They change only the fold change and its standard error:
+
+```{r shrink}
+library(apeglm)
+library(ashr)
+shr <- list(normal = lfcShrink(dds, coef = "cond_B_vs_A", type = "normal", quiet = TRUE),
+            apeglm = lfcShrink(dds, coef = "cond_B_vs_A", type = "apeglm", quiet = TRUE),
+            ashr   = lfcShrink(dds, coef = "cond_B_vs_A", type = "ashr", quiet = TRUE))
+est <- cbind(MLE = res$log2FoldChange, sapply(shr, function(r) r$log2FoldChange))
+all.equal(shr$apeglm$pvalue, res$pvalue)
+```
+
+The p-values are those of `results()`: shrinkage is for the size of the effect, not for the test.
+
+##### 2. Score each estimate
+
+Error by mean count, the bias for genes with a large true effect (where shrinkage can go too far), how many of the 100 largest fold changes are truly DE, and how many genes that are not DE pass a common $$\lvert \mathrm{LFC} \rvert > 1$$ cut:
+
+```{r shrink-score}
+big <- abs(lfc_true) > 2 & res$baseMean > 20
+score <- t(apply(est, 2, function(e) c(
+  RMSE_below_5 = sqrt(mean((e - lfc_true)[bin == "below 5"]^2, na.rm = TRUE)),
+  RMSE_5_100   = sqrt(mean((e - lfc_true)[bin %in% c("5-20", "20-100")]^2, na.rm = TRUE)),
+  RMSE_over_100 = sqrt(mean((e - lfc_true)[bin == "over 100"]^2, na.rm = TRUE)),
+  bias_true_LFC_above_2 = mean(abs(e[big]) - abs(lfc_true[big])),
+  DE_in_top_100 = sum(de[order(-abs(e))[1:100]]),
+  not_DE_with_abs_LFC_above_1 = sum(!de & abs(e) > 1, na.rm = TRUE))))
+round(score, 2)
+```
+
+```{r shrink-ma-fig, echo=FALSE, fig.cap="fig 3: error of the three shrunken estimates against the mean count, same scale as fig 2 (simulation); triangles are errors beyond 6 drawn at the edge", fig.height=4}
+est_all <- est
+d3 <- do.call(rbind, lapply(c("normal", "apeglm", "ashr"), err_df))
+d3$method <- factor(d3$method, levels = c("normal", "apeglm", "ashr"))
+err_plot(d3) + facet_wrap(~method, nrow = 1)
+```
+
+All three close most of the funnel (fig 3), and the number of null genes with $$\lvert \mathrm{LFC} \rvert > 1$$ drops from `r fmt(score["MLE", "not_DE_with_abs_LFC_above_1"])` to `r paste(score[-1, "not_DE_with_abs_LFC_above_1"], collapse = ", ")` (normal, apeglm, ashr). Most of what is left in fig 3 is truly DE genes with few reads, pulled towards 0: shrinkage gives up their fold change for stability, which is the right call when the counts cannot tell a real change from noise. The three differ in two places.
+
+**Large real effects.** The normal prior has light tails, so it pulls real large fold changes towards 0: the genes with a true $$\lvert \mathrm{LFC} \rvert$$ above 2 lose `r r2(-score["normal", "bias_true_LFC_above_2"])` log2 units on average, against `r r2(-score["apeglm", "bias_true_LFC_above_2"])` for apeglm and `r r2(-score["ashr", "bias_true_LFC_above_2"])` for ashr. This over-shrinking of large effects is what apeglm was designed to avoid, and it is why `normal` is no longer the default.
+
+**Genes with zeros in a whole group.** ashr has the lowest error above a mean count of 5, but its error below 5 (`r r2(score["ashr", "RMSE_below_5"])`) is worse than apeglm's (`r r2(score["apeglm", "RMSE_below_5"])`). The difference is the three genes with an MLE near $$\pm 20$$:
+
+```{r infinite-mle}
+inf_g <- which(abs(res$log2FoldChange) > 10)
+counts[inf_g, ]
+data.frame(round(est[inf_g, ], 2), lfcSE = round(res$lfcSE[inf_g], 2), pvalue = signif(res$pvalue[inf_g], 2),
+           padj = res$padj[inf_g], truth = lfc_true[inf_g])
+no_inf <- bin == "below 5" & abs(res$log2FoldChange) <= 10
+round(apply(est, 2, function(e) sqrt(mean((e - lfc_true)[no_inf]^2, na.rm = TRUE))), 2)
+```
+
+Each has a few reads in one or two samples and zeros everywhere else, and most of the reads sit in a sample that is alone in its batch-by-condition cell (s06 is the only B sample in batch 1, s07 the only A sample in batch 2). The model can only fit those zeros with an infinite coefficient, so the true MLE is infinite and DESeq2 stops its fit near 20. At that point the Wald standard error is about 4, which makes a fold change of 20 look very significant (p-values below $$10^{-5}$$; independent filtering happens to remove them before the adjustment, so their padj is NA). ashr only sees the estimate and its standard error, believes them, and keeps the fold changes near $$\pm 20$$. apeglm works with the likelihood itself, which barely changes once the fold change is past a few units, so its prior wins and puts them near 0. Leave these three genes out and ashr's error below a mean of 5 is `r r2(sqrt(mean((est[, "ashr"] - lfc_true)[no_inf]^2, na.rm = TRUE)))`, against `r r2(sqrt(mean((est[, "apeglm"] - lfc_true)[no_inf]^2, na.rm = TRUE)))` for apeglm. The truth here (most genes exactly 0, the rest normal) is close to the mixture that ashr assumes, so the rest of the table is a setting that suits it; I would not read much into the small gap between the two.
+
+### Reading the dispersion plot where we know the truth
+
+`plotDispEsts(dds)` shows three things DESeq2 estimated. The black points are the gene-wise estimates, each from one gene's counts alone. The red line is the trend fitted through them against the mean. The blue points are the final estimates: each gene-wise value pulled towards the trend, more so when the gene has little information. Genes whose gene-wise value is far above the trend are not pulled (they keep their own value, drawn with a circle), so a gene with real extra variance is not treated as more reliable than it is. In the simulation we know the true dispersion of every gene, so we can see how well each layer recovers it (fig 4):
+
+```{r dispersion}
+dm <- data.frame(mean = mcols(dds)$baseMean, gene_wise = mcols(dds)$dispGeneEst,
+                 trend = mcols(dds)$dispFit, final = mcols(dds)$dispersion,
+                 outlier = mcols(dds)$dispOutlier, truth = disp_true[rownames(dds)])
+dm <- dm[dm$mean > 0, ]
+log2_err <- function(x) median(abs(log2(x / dm$truth)))
+dbin <- cut(dm$mean, c(0, 5, 100, Inf), labels = c("below_5", "5_100", "over_100"))
+round(sapply(dm[c("gene_wise", "trend", "final")], function(x) c(
+  median_abs_log2_error = median(abs(log2(x / dm$truth))),
+  setNames(tapply(log2(x / dm$truth), dbin, median), paste0("median_log2_ratio_", levels(dbin))))), 2)
+sum(dm$outlier)                                              # dispersion outliers
+mean(dm$gene_wise[dbin == "below_5"] <= 100 * 1e-8)          # share of low-count genes left out of the trend fit
+round(attr(dispersionFunction(dds), "coefficients"), 3)
+```
+
+```{r dispersion-fig, echo=FALSE, fig.cap="fig 4: true dispersions, DESeq2's gene-wise estimates and its final estimates against the mean count (simulation); the red line is DESeq2's fitted trend, circles are dispersion outliers; values below 1e-4 are drawn at 1e-4", fig.height=4.2}
+dl <- rbind(data.frame(type = "true dispersion", mean = dm$mean, disp = dm$truth, outlier = FALSE),
+            data.frame(type = "gene-wise estimate", mean = dm$mean, disp = dm$gene_wise, outlier = FALSE),
+            data.frame(type = "final estimate", mean = dm$mean, disp = dm$final, outlier = dm$outlier))
+dl$type <- factor(dl$type, levels = unique(dl$type))
+dl$disp <- pmax(dl$disp, 1e-4)
+trend_d <- data.frame(mean = dm$mean, trend = dm$trend)[order(dm$mean), ]
+ggplot(dl, aes(mean, disp)) +
+  geom_point(aes(colour = type), size = 0.4, alpha = 0.5, show.legend = FALSE) +
+  geom_point(data = dl[dl$outlier, ], shape = 21, size = 1.8, colour = okabe[4]) +
+  geom_line(data = trend_d, aes(mean, trend), colour = okabe[5], linewidth = 0.9) +
+  facet_wrap(~type) + scale_x_log10() + scale_y_log10() +
+  scale_colour_manual(values = c("grey45", "black", okabe[4])) +
+  labs(x = "mean normalized count (log scale)", y = "dispersion (log scale)") +
+  theme_minimal(base_size = 12)
+```
+
+The fitted trend is `asymptDisp + extraPois / mean`, and its asymptote, `r round(attr(dispersionFunction(dds), "coefficients")[["asymptDisp"]], 3)`, is close to the 0.04 in the simulation (a biological coefficient of variation of $$\sqrt{0.04} = 20\%$$ for highly expressed genes). The gene-wise estimates scatter much more widely than the true values, especially at low counts, where many sit at the lower bound; their median error is `r r2(log2_err(dm$gene_wise))` on the log2 scale. The final estimates are closer to the truth (`r r2(log2_err(dm$final))`), and they are a narrower cloud than the truth: shrinkage trades the gene's own information for the trend.
+
+The table also shows something I did not expect. Above a mean count of 100 the final estimates are right on (a median log2 ratio to the truth of `r r2(median(log2(dm$final / dm$truth)[dbin == "over_100"]))`), but below 5 the trend is `r round(2^median(log2(dm$trend / dm$truth)[dbin == "below_5"]), 1)` times the true dispersion and the final estimates `r round(2^median(log2(dm$final / dm$truth)[dbin == "below_5"]), 1)` times. The trend is fitted only to genes whose gene-wise estimate is above 100 times the lower bound, and `r pct(mean(dm$gene_wise[dbin == "below_5"] <= 100 * 1e-8))` of the genes below a mean of 5 are not, so at low counts the trend is fitted mostly to the genes that happened to look variable. The cost is small: these genes get conservative tests, and they had little power anyway.
+
+Reading a real dispersion plot, look for a trend that falls and levels off, final estimates that hug the trend, and no cloud far above it. A cloud above the trend, or an asymptote much higher than in similar experiments, is a sign of a missing factor or of outlier samples.
+
+The missing factor case is easy to show. The fit with `~ cond` that we ran earlier has the batch effect in its residuals:
+
+```{r dispersion-missing-batch}
+round(rbind(`~ batch + cond` = attr(dispersionFunction(dds), "coefficients"),
+            `~ cond`         = attr(dispersionFunction(dds_cond), "coefficients")), 3)
+round(median(dispersions(dds_cond) / dispersions(dds), na.rm = TRUE), 2)   # median ratio, ~ cond over ~ batch + cond
+```
+
+Leaving the batch out raised the asymptotic dispersion from `r round(attr(dispersionFunction(dds), "coefficients")[["asymptDisp"]], 3)` to `r round(attr(dispersionFunction(dds_cond), "coefficients")[["asymptDisp"]], 3)`. Every test gets wider error bars, which is the conservative p-value histogram I showed in the [post on NA and 1 in padj](/posts/padj-na-independent-filtering).
+
+### More than two groups: coef or contrast?
+
+With three groups A, B and C and A as the reference level, `resultsNames()` holds `B_vs_A` and `C_vs_A`. B versus C is not a coefficient; it is a contrast, the difference of two coefficients. `results()` takes it directly. `lfcShrink()` takes it only for some types. A smaller simulation, 5,000 genes and four samples per group, with the true B versus C fold change known:
+
+{% capture text-capture %}
+```{r sim-groups}
+set.seed(31)
+m3 <- 5000
+mu3 <- exp(rnorm(m3, log(40), 2))
+lB <- ifelse(runif(m3) < 0.2, rnorm(m3, 0, 1.5), 0)          # B vs A
+lC <- ifelse(runif(m3) < 0.2, rnorm(m3, 0, 1.5), 0)          # C vs A
+disp3 <- (0.04 + 1.5 / mu3) * exp(rnorm(m3, 0, 0.5))
+grp <- factor(rep(c("A", "B", "C"), each = 4))
+sf3 <- exp(rnorm(12, 0, 0.25))
+mu_g <- outer(mu3, sf3) * 2^(outer(lB, as.numeric(grp == "B")) + outer(lC, as.numeric(grp == "C")))
+counts3 <- matrix(rnbinom(m3 * 12, mu = mu_g, size = 1 / disp3), m3)
+truth_BC <- lB - lC
+dds3 <- DESeq(DESeqDataSetFromMatrix(counts3, data.frame(grp), ~ grp), quiet = TRUE)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-sim-groups" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{r groups-apeglm-contrast}
+resultsNames(dds3)
+tryCatch(lfcShrink(dds3, contrast = c("grp", "B", "C"), type = "apeglm"),
+         error = function(e) conditionMessage(e))
+```
+
+apeglm only shrinks a coefficient, because its prior is placed on one coefficient of the model. ashr only needs an estimate and a standard error, so it can shrink any contrast, and `normal` refits the model with its prior and accepts a contrast too. For apeglm the fix is to make C the reference level, so that B versus C becomes a coefficient. That only needs the Wald step again, not the dispersions:
+
+```{r groups-shrink}
+mle_BC  <- results(dds3, contrast = c("grp", "B", "C"))$log2FoldChange
+ashr_BC <- lfcShrink(dds3, contrast = c("grp", "B", "C"), type = "ashr", quiet = TRUE)$log2FoldChange
+norm_BC <- lfcShrink(dds3, contrast = c("grp", "B", "C"), type = "normal", quiet = TRUE)$log2FoldChange
+dds3c <- dds3
+dds3c$grp <- relevel(dds3c$grp, ref = "C")
+dds3c <- nbinomWaldTest(dds3c, quiet = TRUE)
+resultsNames(dds3c)
+ape_BC <- lfcShrink(dds3c, coef = "grp_B_vs_C", type = "apeglm", quiet = TRUE)$log2FoldChange
+ape_BA <- lfcShrink(dds3, coef = "grp_B_vs_A", type = "apeglm", quiet = TRUE)$log2FoldChange   # the wrong one
+all.equal(mle_BC, results(dds3c, name = "grp_B_vs_C")$log2FoldChange, tolerance = 0.01)
+rmse3 <- function(x) sqrt(mean((x - truth_BC)^2, na.rm = TRUE))
+round(c(MLE_contrast = rmse3(mle_BC), ashr_contrast = rmse3(ashr_BC), normal_contrast = rmse3(norm_BC),
+        apeglm_relevel = rmse3(ape_BC), apeglm_B_vs_A_by_mistake = rmse3(ape_BA)), 3)
+```
+
+The releveled model gives the same MLE for B versus C as the contrast (up to the fitting tolerance), and all three shrinkage routes beat the MLE. The trap is the last line: shrinking `B_vs_A` and calling it B versus C is worse than no shrinkage at all. So: ashr or normal with `contrast`, or apeglm after `relevel()` and `nbinomWaldTest()`. With an interaction in the design, `normal` is not allowed, so it is ashr with a contrast or apeglm on a coefficient.
+
+### Does it hold on real data?
+
+The `airway` data (Himes et al. 2014) are RNA-seq counts from primary human airway smooth muscle cells of four donors (cell lines), each treated with dexamethasone and left untreated, with counts for Ensembl genes. They come as a `RangedSummarizedExperiment` in the Bioconductor package airway. The design is `~ cell + dex`. First, the reference level:
+
+```{r airway-load}
+library(airway)
+data(airway)
+dim(airway)
+levels(airway$dex)
+dds_a <- DESeqDataSet(airway, design = ~ cell + dex)
+dds_a <- dds_a[rowSums(counts(dds_a)) > 0, ]
+dds_a <- DESeq(dds_a, quiet = TRUE)
+resultsNames(dds_a)
+```
+
+That is `r ncol(airway)` samples and `r fmt(nrow(airway))` genes. The levels of `dex` are in alphabetical order, so "trt" is the reference and the default coefficient is untreated versus treated: every fold change has the opposite sign of what we want. This is the other common source of "DESeq2 says down but my counts go up". Relevel and rerun the Wald step:
+
+```{r airway-relevel}
+dds_a$dex <- relevel(dds_a$dex, ref = "untrt")
+dds_a <- nbinomWaldTest(dds_a, quiet = TRUE)
+res_a <- results(dds_a, name = "dex_trt_vs_untrt")
+nc_a <- counts(dds_a, normalized = TRUE)
+trt <- dds_a$dex == "trt"
+ratio_a <- log2(rowMeans(nc_a[, trt]) / rowMeans(nc_a[, !trt]))
+expr_a <- res_a$baseMean > 20 & is.finite(ratio_a)
+diff_a <- (res_a$log2FoldChange - ratio_a)[expr_a]
+sum(expr_a)
+round(cor(res_a$log2FoldChange[expr_a], ratio_a[expr_a]), 3)
+c(opposite_signs_above_0.5 = sum(sign(res_a$log2FoldChange[expr_a]) != sign(ratio_a[expr_a]) &
+                                   abs(res_a$log2FoldChange[expr_a]) > 0.5 & abs(ratio_a[expr_a]) > 0.5),
+  differ_by_more_than_0.5 = sum(abs(diff_a) > 0.5))
+```
+
+Here the real data do not follow the simulation. `airway` is balanced, one treated and one untreated sample per cell line, so the cell line cannot leak into the ratio of means the way the batch did, and no gene has opposite signs at this size; for nearly all genes the two numbers agree closely (correlation `r round(cor(res_a$log2FoldChange[expr_a], ratio_a[expr_a]), 3)`). But `r fmt(sum(abs(diff_a) > 0.5))` genes differ in size by more than 0.5 log2 units. The reason is different: the ratio of arithmetic means is dominated by the sample with the most reads, while the coefficient of `~ cell + dex` is close to the average of the four within-pair log ratios. CCL11 (eotaxin) is a clear case:
+
+```{r ccl11}
+sym <- rowData(dds_a)$gene_name
+ga <- which(sym == "CCL11")
+pairs_a <- data.frame(untreated = nc_a[ga, !trt], treated = nc_a[ga, trt],
+                      row.names = as.character(dds_a$cell[!trt]))
+stopifnot(all(dds_a$cell[!trt] == dds_a$cell[trt]))
+pairs_a$log2_ratio <- log2(pairs_a$treated / pairs_a$untreated)
+round(pairs_a, 2)
+round(c(DESeq2 = res_a$log2FoldChange[ga], ratio_of_means = ratio_a[[ga]],
+        mean_of_pair_ratios = mean(pairs_a$log2_ratio), padj = res_a$padj[ga]), 3)
+```
+
+```{r ccl11-fig, echo=FALSE, fig.cap="fig 5: normalized counts of CCL11 in airway, one line per cell line; the ratio of the group means is set by the one cell line with high counts", fig.height=3.8}
+pl <- data.frame(cell = rep(rownames(pairs_a), 2), dex = rep(c("untreated", "treated"), each = 4),
+                 count = c(pairs_a$untreated, pairs_a$treated))
+pl$dex <- factor(pl$dex, levels = c("untreated", "treated"))
+mn <- aggregate(count ~ dex, pl, mean)
+ggplot(pl, aes(dex, count, group = cell, colour = cell)) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.5) +
+  geom_point(data = mn, aes(dex, count), inherit.aes = FALSE, shape = 4, size = 5, stroke = 1.5) +
+  scale_colour_manual(values = okabe[c(1, 2, 3, 5)]) +
+  labs(x = NULL, y = "normalized count", colour = "cell line",
+       caption = "crosses: mean over the four cell lines") +
+  theme_minimal(base_size = 12)
+```
+
+Three of the four cell lines go down by `r r2(-max(pairs_a$log2_ratio[-which.max(pairs_a$untreated)]))` to `r r2(-min(pairs_a$log2_ratio))` log2 units; `r rownames(pairs_a)[which.max(pairs_a$untreated)]` has `r round(max(pairs_a$untreated) / mean(pairs_a$untreated[-which.max(pairs_a$untreated)]), 1)` times the untreated count of the others and changes by `r r2(pairs_a$log2_ratio[which.max(pairs_a$untreated)])`, so the ratio of means is only `r r2(ratio_a[[ga]])`. DESeq2's coefficient, `r r2(res_a$log2FoldChange[ga])`, is close to the average of the pair ratios, `r r2(mean(pairs_a$log2_ratio))`, because the model gives each cell line its own baseline and compares within it (fig 5).
+
+To see the sign flip on real data, the design has to be unbalanced. Drop the treated sample of one cell line and the untreated sample of another, a situation that happens when a library fails:
+
+```{r airway-unbalanced}
+drop <- c(which(dds_a$cell == "N052611" & trt), which(dds_a$cell == "N061011" & !trt))
+dds_u <- DESeq(dds_a[, -drop], quiet = TRUE)
+res_u <- results(dds_u, name = "dex_trt_vs_untrt")
+nc_u <- counts(dds_u, normalized = TRUE)
+trt_u <- dds_u$dex == "trt"
+ratio_u <- log2(rowMeans(nc_u[, trt_u]) / rowMeans(nc_u[, !trt_u]))
+flip_u <- which(res_u$baseMean > 20 & is.finite(ratio_u) & sign(ratio_u) != sign(res_u$log2FoldChange) &
+                  res_u$padj < 0.1)
+data.frame(gene = rowData(dds_u)$gene_name[flip_u], baseMean = round(res_u$baseMean[flip_u]),
+           DESeq2 = round(res_u$log2FoldChange[flip_u], 2), ratio_of_means = round(ratio_u[flip_u], 2),
+           padj = signif(res_u$padj[flip_u], 2))
+gu <- flip_u[which.min(res_u$padj[flip_u])]
+setNames(round(nc_u[gu, ]), paste(dds_u$cell, dds_u$dex))
+```
+
+```{r airway-unbalanced-names, include=FALSE}
+gname_u <- rowData(dds_u)$gene_name[gu]
+```
+
+`r length(flip_u)` genes are significant with a sign opposite to the ratio of means. For `r gname_u` the treated samples have the higher mean normalized count, but in both cell lines that still have a pair the treated sample is lower, and the two unpaired samples only inform their own cell line's baseline. DESeq2 reports `r r2(res_u$log2FoldChange[gu])` with padj `r format(signif(res_u$padj[gu], 2), scientific = FALSE)`; the ratio of means says `r r2(ratio_u[[gu]])`.
+
+Last, shrinkage on the low-count genes of the full `airway` fit:
+
+```{r airway-shrink}
+shr_a <- list(apeglm = lfcShrink(dds_a, coef = "dex_trt_vs_untrt", type = "apeglm", quiet = TRUE),
+              ashr   = lfcShrink(dds_a, coef = "dex_trt_vs_untrt", type = "ashr", quiet = TRUE),
+              normal = lfcShrink(dds_a, coef = "dex_trt_vs_untrt", type = "normal", quiet = TRUE))
+est_a <- cbind(MLE = res_a$log2FoldChange, sapply(shr_a, function(r) r$log2FoldChange))
+low_a <- res_a$baseMean < 5; high_a <- res_a$baseMean > 100
+round(t(apply(est_a, 2, function(e) c(sd_mean_below_5 = sd(e[low_a], na.rm = TRUE),
+  sd_mean_above_100 = sd(e[high_a], na.rm = TRUE), abs_LFC_above_2_mean_below_5 = sum(abs(e[low_a]) > 2, na.rm = TRUE)))), 2)
+```
+
+```{r airway-ma-fig, echo=FALSE, fig.cap="fig 6: MA plots of the dexamethasone log2 fold change in airway, unshrunken (MLE) and apeglm; orange genes have padj < 0.1", fig.height=4}
+ad <- rbind(data.frame(method = "MLE", mean = res_a$baseMean, lfc = res_a$log2FoldChange, sig = res_a$padj < 0.1),
+            data.frame(method = "apeglm", mean = res_a$baseMean, lfc = shr_a$apeglm$log2FoldChange, sig = res_a$padj < 0.1))
+ad$sig[is.na(ad$sig)] <- FALSE
+ad$method <- factor(ad$method, levels = c("MLE", "apeglm"))
+ad <- ad[!is.na(ad$lfc), ]
+ggplot(ad[order(ad$sig), ], aes(mean, pmax(pmin(lfc, 8), -8), colour = sig)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_point(size = 0.4, alpha = 0.6) + scale_x_log10() + facet_wrap(~method) +
+  scale_colour_manual(values = c(`FALSE` = "grey60", `TRUE` = okabe[1]), labels = c("padj 0.1 or more", "padj < 0.1")) +
+  labs(x = "mean normalized count (log scale)", y = "log2 fold change (cut at -8 and 8)", colour = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+As in the simulation, the low-count fan is gone after shrinkage (fig 6): `r fmt(sum(abs(est_a[low_a, "MLE"]) > 2, na.rm = TRUE))` genes with a mean count below 5 have an MLE beyond $$\pm 2$$, and `r sum(abs(est_a[low_a, "apeglm"]) > 2, na.rm = TRUE)` after apeglm. The well-measured genes keep their spread. One gene shows the limit of the MLE itself:
+
+```{r alox15b}
+gx <- which(sym == "ALOX15B")
+setNames(counts(dds_a)[gx, ], paste(dds_a$cell, dds_a$dex))
+round(est_a[gx, ], 2)
+c(padj = signif(res_a$padj[gx], 2))
+```
+
+ALOX15B has no reads in any untreated sample and `r min(counts(dds_a)[gx, trt])` to `r max(counts(dds_a)[gx, trt])` in every treated one, so the true MLE is infinite. DESeq2 stops its fit at `r r2(est_a[gx, "MLE"])`, apeglm reports `r r2(est_a[gx, "apeglm"])`, ashr `r r2(est_a[gx, "ashr"])`, and the normal prior cuts it to `r r2(est_a[gx, "normal"])`. This is a real, strong induction, and the light-tailed normal prior is the one that gets it most wrong. For genes like this the honest summary is "from nothing to something", whichever number the table holds.
+
+### Conclusion
+
+DESeq2's `log2FoldChange` is the coefficient of the model in your design formula. With a single two-level factor it matches the log ratio of the mean normalized counts; with other terms it is the comparison within their levels. In the simulation with an unbalanced batch, the ratio of means was off by `r r2(rmse(ratio, expressed))` log2 units against `r r2(rmse(res$log2FoldChange, expressed))` for the coefficient, and `r sum(opp)` genes had opposite signs. In the balanced `airway` design no sign flipped, but the ratio of means followed the cell line with the most reads, as for CCL11; dropping two samples produced `r length(flip_u)` significant genes whose sign disagrees with their normalized counts. The MLE is unstable for low counts, and all three shrinkage estimators fix that; the normal prior also shrinks real large effects. apeglm was the most robust here: ashr did as well or better for most genes, but it kept the absurd fold changes of genes whose MLE is infinite. Before trusting a fold change, check which level is the reference, which coefficient you asked for, and how many reads are behind it.
+
+| Situation | What to use | Why |
+|---|---|---|
+| reporting or plotting a fold change | `lfcShrink(type = "apeglm")` (or `"ashr"`) | removes the low-count noise without shrinking large real effects much |
+| a fold change near 20, or zeros in every sample of one group | treat it as on/off; prefer apeglm to ashr | the MLE is infinite and its standard error means nothing |
+| the ratio of mean normalized counts disagrees with `log2FoldChange` | trust the coefficient if the design is right | the ratio ignores the other terms (batch, donor) |
+| fold changes have the opposite sign to what you expect | `resultsNames(dds)`, `relevel()` the factor | the reference level is alphabetical by default |
+| pairwise comparison among three or more groups | `contrast` with `type = "ashr"` or `"normal"`; or `relevel()`, `nbinomWaldTest()` and `apeglm` with `coef` | apeglm shrinks coefficients only |
+| design with an interaction | apeglm on a coefficient, or ashr | `normal` is not allowed |
+| filtering on a minimum fold change | `results(dds, lfcThreshold = 1)` | a cut on the estimate does not control the FDR |
+| dispersion plot with a high asymptote or many points above the trend | look for a missing factor or outlier samples | extra variation inflates every dispersion |
+| testing | p-values from `results()` | shrinkage does not change them |
+
+### References:
+
+- Love MI, Huber W, Anders S. 2014. Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2. Genome Biology 15:550. <https://doi.org/10.1186/s13059-014-0550-8>
+- Zhu A, Ibrahim JG, Love MI. 2019. Heavy-tailed prior distributions for sequence count data: removing the noise and preserving large differences. Bioinformatics 35:2084–2092. <https://doi.org/10.1093/bioinformatics/bty895>
+- Stephens M. 2017. False discovery rates: a new deal. Biostatistics 18:275–294. <https://doi.org/10.1093/biostatistics/kxw041>
+- Anders S, Huber W. 2010. Differential expression analysis for sequence count data. Genome Biology 11:R106. <https://doi.org/10.1186/gb-2010-11-10-r106>
+- Himes BE, Jiang X, Wagner P, et al. 2014. RNA-Seq transcriptome profiling identifies CRISPLD2 as a glucocorticoid responsive gene that modulates cytokine function in airway smooth muscle cells. PLoS ONE 9:e99625. <https://doi.org/10.1371/journal.pone.0099625>
+- McCarthy DJ, Smyth GK. 2009. Testing significance relative to a fold-change threshold is a TREAT. Bioinformatics 25:765–771. <https://doi.org/10.1093/bioinformatics/btp053>

@@ -1,0 +1,877 @@
+---
+lng_pair: id_feature_selection_biomarker_ml
+title: "Feature selection for gene-expression biomarkers: does it make the model better, or just cheaper?"
+author: "Amrit Koirala"
+category: "Bioinformatics"
+tags: ["machine learning", "feature selection", "biomarkers", "scikit-learn", "TCGA", "python"]
+img: ":feature-selection-biomarker-ml/sim-accuracy.png"
+date: 2026-12-12 09:00:00 -0600
+meta_modify_date: 2026-12-12 09:00:00 -0600
+meta_description: "Selecting genes before a classifier: what it does to accuracy, fitting time and the gene list, on a simulation with known truth and TCGA Luminal A vs B, and how selection before CV fakes accuracy."
+output: md_document
+---
+
+```{r setup, include=FALSE}
+# knit with: Rscript .claude/skills/ak-blog-writer/scripts/knit_post.R _rmd/feature-selection-biomarker-ml.Rmd
+# Python chunks run through reticulate. Matplotlib figures are saved by a hidden Python helper into the
+# knit's figure folder and placed with a Markdown image line, so they get the site's :slug/file.png links.
+reticulate::use_python("/opt/homebrew/Caskroom/miniforge/base/envs/SC_env/bin/python", required = TRUE)
+library(reticulate)
+fig_dir <- knitr::opts_chunk$get("fig.path")
+fig <- function(name, cap) cat(sprintf("![%s](%s%s.png)\n", cap, fig_dir, name))
+r2 <- function(x, d = 2) formatC(x, format = "f", digits = d)
+pct <- function(x, d = 0) paste0(formatC(100 * x, format = "f", digits = d), "%")
+big <- function(x) formatC(x, format = "d", big.mark = ",")
+```
+
+```{python py-setup, include=FALSE}
+import os
+import warnings
+warnings.filterwarnings("ignore")
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
+FIG_DIR = r.fig_dir
+def save(fig, name):
+    fig.savefig(os.path.join(FIG_DIR, name + ".png"), dpi=150)
+OKABE = ["#E69F00", "#0072B2", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#999999", "#000000"]
+st = {}   # numbers quoted in the text
+```
+
+### Introduction
+
+<!-- outline-start -->A gene-expression data set has about 20,000 genes and a few hundred samples. Before training a classifier most of us cut the genes down to a few dozen: the model fits faster, and a short list is something a lab could actually measure in a clinical assay. But does throwing genes away make the classifier better, or only cheaper? And how often is the accuracy we report for the short list real?<!-- outline-end -->
+
+> If I keep 20 genes out of 5,000, how much accuracy do I gain or lose, how much time do I save, and would the same 20 genes come back with different samples?
+
+In an [earlier post](/posts/overfit-multiomics-signature) we saw that selecting features on all samples and then cross-validating can make random numbers look like a signature. This post is the practical companion: what the common selection methods (filters, wrappers and embedded methods) do to accuracy, compute and the gene list, measured with scikit-learn. We first simulate 200 samples and 5,000 genes where we know which 20 genes matter, then repeat the comparison on TCGA breast tumours, separating Luminal A from Luminal B.
+
+### Background
+
+We have $$n$$ samples, each with a class label $$y_i \in \{0, 1\}$$ and expression values $$x_{ij}$$ for genes $$j = 1, \dots, p$$, with $$p \gg n$$. A feature-selection method returns a subset $$S$$ of the genes, of size $$k = \lvert S \rvert$$, and the classifier is trained on those columns only.
+
+Why not reduce dimensions with PCA instead? A principal component is a weighted sum of every gene, $$t_i = \sum_{j=1}^{p} w_j x_{ij}$$, and the weights $$w_j$$ are almost never exactly zero (see the [PCA post](/posts/2022-02-15-PCA)). A classifier on the first 10 components is a small model, but to score a new patient we still need all $$p$$ genes measured to compute $$t_i$$. For a biomarker the goal is fewer genes to measure, so we need methods that keep some genes and drop the rest. They come in three families.
+
+**Filters** score each gene on its own and keep the top $$k$$. Variance is the simplest and does not look at the labels. The one-way ANOVA F statistic compares the spread of the group means with the spread inside the groups. With $$G$$ groups, $$n_g$$ samples in group $$g$$, group mean $$\bar{x}_{gj}$$ and overall mean $$\bar{x}_j$$:
+
+$$
+F_j = \frac{\sum_{g=1}^{G} n_g (\bar{x}_{gj} - \bar{x}_j)^2 / (G - 1)}{\sum_{g=1}^{G} \sum_{i \in g} (x_{ij} - \bar{x}_{gj})^2 / (n - G)} .
+$$
+
+For two groups $$F_j = t_j^2$$, the square of the pooled-variance t statistic, so ranking by F is ranking by $$\lvert t \rvert$$. Mutual information, $$I(x_j; y) = \sum_{y} \int p(x_j, y) \log \frac{p(x_j, y)}{p(x_j)\, p(y)} \, dx_j$$, measures any kind of dependence, not only a shift in the mean, but it has to be estimated (scikit-learn uses nearest neighbours) and is noisier with a few hundred samples.
+
+**Wrappers** use the classifier itself to judge subsets. Recursive feature elimination (RFE) fits the model on all candidate genes, drops the genes with the smallest weights $$\lvert \beta_j \rvert$$, refits on the rest, and repeats until $$k$$ genes remain.
+
+**Embedded** methods select while fitting. The L1 (lasso) penalised logistic regression minimises
+
+$$
+-\sum_{i=1}^{n} \left[ y_i \log \pi_i + (1 - y_i) \log (1 - \pi_i) \right] + \lambda \sum_{j=1}^{p} \lvert \beta_j \rvert, \qquad \pi_i = \frac{1}{1 + e^{-(\beta_0 + x_i^T \beta)}},
+$$
+
+and the absolute-value penalty sets most $$\beta_j$$ to exactly zero; the genes with non-zero weight are the selection. Elastic net adds an L2 term $$\lambda_2 \sum_j \beta_j^2$$, which keeps groups of correlated genes together instead of picking one of them. A random forest ranks genes by importance, the total decrease in Gini impurity from all splits on gene $$j$$, averaged over trees; keeping the top $$k$$ by importance is another embedded filter. The usual L2 (ridge) logistic regression uses $$\lambda \sum_j \beta_j^2$$, which shrinks every weight but sets none to zero, so it does not select anything.
+
+#### Intuitive explanation of the three families
+
+A filter asks each gene alone "do you differ between the groups?". It is fast, but ten genes from the same pathway all answer yes, and the top of the list fills up with near copies of one signal. A wrapper asks "does the model still work without you?", which handles redundancy but costs many model fits. An embedded method lets the model's own fitting decide: the lasso keeps one or two genes of a correlated group because the rest add nothing once those are in.
+
+#### What selection should save: compute
+
+The cost of fitting grows with $$p$$ in different ways. Each gradient step of logistic regression computes $$X\beta$$ and $$X^T(\pi - y)$$, about $$n \times p$$ multiplications per iteration. A random forest looks at $$m = \sqrt{p}$$ random genes at each split, so its cost grows with $$\sqrt{p}$$, and most of those genes are noise. k-nearest neighbours (kNN) does no fitting at all, but predicting a new sample means computing its distance to every training sample over all $$p$$ genes.
+
+kNN has a second problem. Take $$s$$ informative genes that differ between classes by $$\delta$$ and $$p - s$$ noise genes, all with within-class variance $$\sigma^2$$. The expected squared distance between two samples of the same class and of different classes is
+
+$$
+E\left[d^2_{\text{same}}\right] = 2 p \sigma^2, \qquad
+E\left[d^2_{\text{different}}\right] = 2 p \sigma^2 + s \delta^2, \qquad
+\frac{E\left[d^2_{\text{different}}\right]}{E\left[d^2_{\text{same}}\right]} = 1 + \frac{s \delta^2}{2 p \sigma^2} .
+$$
+
+#### Intuitive explanation of why kNN drowns
+
+Every noise gene adds the same amount to every distance, so the class difference becomes a smaller and smaller part of the total. If every gene is informative the ratio is $$1 + \delta^2 / (2\sigma^2)$$ whatever $$p$$ is; with 20 informative genes out of 5,000 it is barely above 1, and the "nearest" neighbours are nearest by chance. Logistic regression and random forests can learn to give the noise genes little weight; kNN treats every gene the same. So selection should matter most for kNN.
+
+### Simulating data where we know the answer
+
+200 samples, 100 per class, and 5,000 genes. The first 20 genes carry the signal, in 4 blocks of 5. Each block has a shared factor (think of a pathway) that is shifted up or down in class 1, and its 5 genes follow that factor with a correlation of about 0.5 inside a class. The other 4,980 genes are independent noise.
+
+```{python simulate}
+import numpy as np
+import pandas as pd
+pd.set_option("display.width", 120)
+pd.set_option("display.max_columns", 12)
+
+def simulate(n=200, p=5000, n_blocks=4, block_size=5, shift=1.0, rho=0.5, seed=2026):
+    """n samples x p genes; the first n_blocks * block_size genes carry the signal."""
+    rng = np.random.default_rng(seed)
+    y = np.repeat([0, 1], n // 2)
+    X = rng.normal(size=(n, p))                              # noise genes: independent N(0, 1)
+    for b in range(n_blocks):
+        sign = 1 if b % 2 == 0 else -1                       # blocks 1 and 3 go up in class 1, 2 and 4 down
+        z = rng.normal(size=n) + sign * shift * (y - 0.5)    # the block's shared factor
+        cols = slice(b * block_size, (b + 1) * block_size)
+        X[:, cols] = np.sqrt(rho) * z[:, None] + np.sqrt(1 - rho) * rng.normal(size=(n, block_size))
+    return X, y, np.arange(n_blocks * block_size)
+
+X, y, true_genes = simulate()
+print(X.shape, np.bincount(y))
+np.round(X[:4, [0, 1, 5, 6, 20, 21]], 2)
+```
+
+How strong is the signal? The standardised difference between the class means (Cohen's d) for the first 10 genes, the largest one among the 4,980 noise genes, and the correlations inside block 1 within class 0:
+
+```{python simulate-look}
+d = (X[y == 1].mean(0) - X[y == 0].mean(0)) / X.std(0)
+print("d, genes 1-10:   ", np.round(d[:10], 2))
+print("largest |d| among noise genes:", round(float(np.abs(d[20:]).max()), 2))
+np.round(np.corrcoef(X[y == 0][:, :5], rowvar=False), 2)
+```
+
+```{python simulate-st, include=FALSE}
+st["d_true"] = float(np.abs(d[:20]).mean())
+st["d_noise_max"] = float(np.abs(d[20:]).max())
+```
+
+Each informative gene shifts by about `r r2(py$st$d_true, 1)` standard deviations on average, a moderate effect for a marker gene, and the best of the noise genes reaches `r r2(py$st$d_noise_max, 2)` by chance. A filter should find most of the 20, but not with a big margin.
+
+### Does selection make the model better? Accuracy and compute on the simulation
+
+The three classifiers are an L2 logistic regression, a random forest of 500 trees and kNN with 15 neighbours, with the genes standardised for the two that need it. Each runs on all 5,000 genes and on the top $$k$$ genes by F, for $$k$$ from 10 to 1,000. The selection is the first step of a scikit-learn `Pipeline`, so in each cross-validation fold it sees only that fold's training samples (we come back to why in the next section). The helper below runs 5-fold cross-validation repeated 3 times and records, for every fold, the balanced accuracy (the mean of the accuracy in each class), the AUC, the time to fit and to predict, the size of the fitted model, and which genes were selected. Everything runs on one core (`n_jobs=1`) on an Apple M2 Max laptop; the seconds will differ on your machine, the ratios between them should not.
+
+{% capture text-capture %}
+```{python toolkit}
+import pickle
+import time
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+
+MODELS = {
+    "logistic": lambda: LogisticRegression(C=1.0, max_iter=5000, class_weight="balanced"),
+    "random forest": lambda: RandomForestClassifier(n_estimators=500, n_jobs=1, random_state=1,
+                                                    class_weight="balanced"),
+    "kNN": lambda: KNeighborsClassifier(n_neighbors=15),
+}
+
+def make_pipe(model, k="all"):
+    """optional top-k F filter -> standardise (not needed for the forest) -> classifier"""
+    steps = [] if k == "all" else [("select", SelectKBest(f_classif, k=k))]
+    if model != "random forest":
+        steps.append(("scale", StandardScaler()))
+    steps.append(("model", MODELS[model]()))
+    return Pipeline(steps)
+
+def selected_genes(pipe, p):
+    """column indices of the genes the fitted pipeline uses"""
+    idx = np.arange(p)
+    for _, step in pipe.steps:
+        if hasattr(step, "get_support"):
+            idx = idx[step.get_support()]
+    model = pipe.steps[-1][1]
+    if getattr(model, "penalty", None) == "l1":
+        idx = idx[model.coef_.ravel() != 0]
+    return idx
+
+def evaluate(make, X, y, cv, true=None):
+    """cross-validate a pipeline; one row per fold"""
+    rows = []
+    for fold, (tr, te) in enumerate(cv.split(X, y)):
+        pipe = make()
+        t0 = time.perf_counter(); pipe.fit(X[tr], y[tr]); fit_s = time.perf_counter() - t0
+        t0 = time.perf_counter(); prob = pipe.predict_proba(X[te])[:, 1]; pred_s = time.perf_counter() - t0
+        sel = selected_genes(pipe, X.shape[1])
+        rows.append({"fold": fold, "bal_acc": balanced_accuracy_score(y[te], pipe.predict(X[te])),
+                     "auc": roc_auc_score(y[te], prob), "fit_s": fit_s, "predict_s": pred_s,
+                     "genes": len(sel), "model_kb": len(pickle.dumps(pipe.steps[-1][1])) / 1024,
+                     "true_found": np.nan if true is None else len(np.intersect1d(sel, true)),
+                     "sel": sel})
+    return pd.DataFrame(rows)
+
+def mean_jaccard(sets):
+    """average Jaccard index |A and B| / |A or B| over all pairs of gene sets"""
+    sets = [set(s) for s in sets]
+    return np.mean([len(a & b) / len(a | b) for i, a in enumerate(sets) for b in sets[i + 1:]])
+
+def cached(path, compute):
+    """run compute() once and keep the result on disk; later knits read the file"""
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return pickle.load(fh)
+    out = compute()
+    with open(path, "wb") as fh:
+        pickle.dump(out, fh)
+    return out
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-toolkit" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python sim-run}
+from sklearn.model_selection import RepeatedStratifiedKFold
+cv = RepeatedStratifiedKFold(n_splits=5, n_repeats=3, random_state=1)
+ks = ["all", 10, 20, 50, 100, 500, 1000]
+
+def run_sim():
+    return pd.concat([evaluate(lambda: make_pipe(m, k), X, y, cv, true_genes).assign(model=m, k=str(k))
+                      for m in MODELS for k in ks], ignore_index=True)
+
+sim_res = cached("data/feature-selection-biomarker-ml_sim.pkl", run_sim)
+sim_sum = sim_res.groupby(["model", "k"], sort=False)[["bal_acc", "auc", "fit_s", "predict_s", "model_kb",
+                                                        "true_found"]].mean()
+sim_sum.unstack("model")["bal_acc"][["logistic", "random forest", "kNN"]].loc[[str(k) for k in ks]].round(3)
+```
+
+```{python sim-st, include=FALSE}
+def g(model, k, col): return float(sim_sum.loc[(model, str(k)), col])
+for m, key in [("logistic", "lr"), ("random forest", "rf"), ("kNN", "knn")]:
+    st[f"{key}_all"] = g(m, "all", "bal_acc")
+    st[f"{key}_20"] = g(m, 20, "bal_acc")
+    best = sim_sum.loc[m]["bal_acc"].astype(float)
+    st[f"{key}_best"] = float(best.max()); st[f"{key}_bestk"] = best.idxmax()
+    st[f"{key}_fit_ratio20"] = g(m, "all", "fit_s") / g(m, 20, "fit_s")
+    st[f"{key}_pred_ratio20"] = g(m, "all", "predict_s") / g(m, 20, "predict_s")
+    st[f"{key}_kb_all"] = g(m, "all", "model_kb"); st[f"{key}_kb_20"] = g(m, 20, "model_kb")
+    st[f"{key}_fit_all"] = g(m, "all", "fit_s"); st[f"{key}_fit_20"] = g(m, 20, "fit_s")
+```
+
+Balanced accuracy goes up with selection for all three models. kNN gains most, from `r r2(py$st$knn_all)` on all genes (a coin flip) to `r r2(py$st$knn_20)` on the top 20, as the distance argument predicted. Logistic regression goes from `r r2(py$st$lr_all)` to `r r2(py$st$lr_20)`, and the random forest, which picks its own genes at every split, gains least, from `r r2(py$st$rf_all)` to `r r2(py$st$rf_20)`. Fig 1 shows the whole curve: logistic regression and kNN peak near the true number of genes and fall back as $$k$$ grows and noise genes come back in, while the forest stays flat from 20 to 100 genes.
+
+{% capture text-capture %}
+```{python fig-sim-accuracy-code, results="hide", collapse=TRUE}
+kx = [10, 20, 50, 100, 500, 1000]
+fig, ax = plt.subplots(figsize=(7, 4.2))
+for c, m in zip([OKABE[1], OKABE[2], OKABE[3]], ["logistic", "random forest", "kNN"]):
+    ax.plot(kx, [g(m, k, "bal_acc") for k in kx], "o-", color=c, label=m)
+    ax.axhline(g(m, "all", "bal_acc"), color=c, ls="--", lw=1)
+ax.axvline(20, color=OKABE[7], lw=0.8, ls=":")
+ax.text(21, 0.47, "20 true genes", color=OKABE[7], fontsize=8)
+ax.set_xscale("log")
+ax.set_xlabel("genes kept (top k by F, selected inside each fold)")
+ax.set_ylabel("cross-validated balanced accuracy")
+_ = ax.set_ylim(0.45, 1.0)
+ax.legend(frameon=False, title="dashed: all 5,000 genes", title_fontsize=8, fontsize=9)
+fig.tight_layout()
+plt.close(fig)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-fig-sim-accuracy" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python fig-sim-accuracy-save, include=FALSE}
+save(fig, "sim-accuracy")
+```
+
+```{r fig-sim-accuracy, echo=FALSE, results="asis"}
+fig("sim-accuracy", "fig 1: simulation, balanced accuracy against the number of genes kept (5-fold CV repeated 3 times); dashed lines are the same model on all 5,000 genes")
+```
+
+The logistic result is the surprise, because a penalised regression is supposed to cope with many genes. Was the penalty just badly chosen? `LogisticRegressionCV` tunes $$C = 1/\lambda$$ by an inner cross-validation, so we can check:
+
+```{python sim-tuned-c}
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.linear_model import LogisticRegressionCV
+tuned = Pipeline([("scale", StandardScaler()),
+                  ("model", LogisticRegressionCV(Cs=np.logspace(-4, 2, 13), cv=5, max_iter=5000,
+                                                 scoring="balanced_accuracy"))])
+outer = StratifiedKFold(5, shuffle=True, random_state=1)
+st["lr_tuned"] = cached("data/feature-selection-biomarker-ml_sim_tuned.pkl",
+                        lambda: float(cross_val_score(tuned, X, y, cv=outer, scoring="balanced_accuracy").mean()))
+round(st["lr_tuned"], 3)
+```
+
+Tuned, it reaches `r r2(py$st$lr_tuned)` on all genes, so the penalty was not the problem. A ridge penalty shrinks every weight but drops none, and the small weights of 4,980 noise genes add up to a lot of noise. When the signal sits in a few genes, a filter helps even a penalised model; whether real expression data look like that is a question for the TCGA section.
+
+The kNN result follows the formula from the Background. We can compute the ratio of mean squared distances between and within classes directly:
+
+```{python knn-distances}
+from scipy.spatial.distance import pdist, squareform
+def distance_ratio(cols):
+    D = squareform(pdist(X[:, cols], "sqeuclidean"))
+    same = y[:, None] == y[None, :]
+    off_diag = ~np.eye(len(y), dtype=bool)
+    return D[~same].mean() / D[same & off_diag].mean()
+
+delta2 = 1.0 ** 2 * 0.5          # squared class difference per true gene: shift^2 * rho; within-class variance is 1
+rows = {}
+for name, cols in {"20 true genes": true_genes, "20 true + 80 noise": np.arange(100),
+                   "20 true + 980 noise": np.arange(1000), "all 5,000 genes": np.arange(X.shape[1])}.items():
+    rows[name] = {"genes": len(cols), "observed": distance_ratio(cols), "formula": 1 + 20 * delta2 / (2 * len(cols))}
+pd.DataFrame(rows).T.round(4)
+```
+
+```{python knn-distances-st, include=FALSE}
+st["ratio_true"] = rows["20 true genes"]["observed"]; st["ratio_all"] = rows["all 5,000 genes"]["observed"]
+```
+
+On the 20 true genes, samples of different classes are `r r2(100 * (py$st$ratio_true - 1), 0)`% further apart (in squared distance) than samples of the same class, close to the 25% the formula predicts. Add the 4,980 noise genes and the difference shrinks to `r r2(100 * (py$st$ratio_all - 1), 2)`%. kNN's 15 nearest neighbours are then nearest mostly by chance.
+
+#### What selection saves
+
+Fit time, predict time and size of the fitted model (pickled), per fold; LR is the logistic regression and RF the random forest:
+
+```{python sim-compute}
+def col(m, c, scale=1): return [scale * g(m, k, c) for k in ks]
+pd.DataFrame({"LR fit ms": col("logistic", "fit_s", 1000), "RF fit ms": col("random forest", "fit_s", 1000),
+              "kNN predict ms": col("kNN", "predict_s", 1000), "LR model kB": col("logistic", "model_kb"),
+              "RF model kB": col("random forest", "model_kb"), "kNN model kB": col("kNN", "model_kb")},
+             index=pd.Index(ks, name="genes kept")).round(1)
+```
+
+Going from 5,000 to 20 genes made the random forest fit `r r2(py$st$rf_fit_ratio20, 1)` times faster (`r r2(1000 * py$st$rf_fit_all, 0)` ms to `r r2(1000 * py$st$rf_fit_20, 0)` ms, the F test on all genes included). The logistic fit hardly changed, `r r2(1000 * py$st$lr_fit_all, 1)` ms against `r r2(1000 * py$st$lr_fit_20, 1)` ms: on 160 samples the solver needs a few milliseconds either way, and the F test costs about as much as it saves. kNN has nothing to fit; its cost is at prediction, which was `r r2(py$st$knn_pred_ratio20, 1)` times faster, and its stored model (the training samples themselves) shrank from `r big(round(py$st$knn_kb_all))` kB to `r r2(py$st$knn_kb_20, 0)` kB. The forest is about the same size either way (a little larger with fewer genes), because it stores split points, not data. Fig 2 shows how the times scale with $$k$$; the TCGA section shows what this means at 17,000 genes.
+
+{% capture text-capture %}
+```{python fig-sim-compute-code, results="hide", collapse=TRUE}
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
+for c, m in zip([OKABE[1], OKABE[2], OKABE[3]], ["logistic", "random forest", "kNN"]):
+    for ax, col in zip(axes, ["fit_s", "predict_s"]):
+        ax.plot(kx, [1000 * g(m, k, col) for k in kx], "o-", color=c, label=m)
+        ax.axhline(1000 * g(m, "all", col), color=c, ls="--", lw=1)
+for ax, lab in zip(axes, ["fit time per fold (ms)", "predict time per fold (ms)"]):
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlabel("genes kept (top k by F)")
+    ax.set_ylabel(lab)
+axes[0].legend(frameon=False, fontsize=8, title="dashed: all 5,000 genes", title_fontsize=8)
+fig.tight_layout()
+plt.close(fig)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-fig-sim-compute" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python fig-sim-compute-save, include=FALSE}
+save(fig, "sim-compute")
+```
+
+```{r fig-sim-compute, echo=FALSE, results="asis"}
+fig("sim-compute", "fig 2: simulation, time to fit (left, including the F filter) and to predict (right) against genes kept, log scales; dashed lines are all 5,000 genes")
+```
+
+#### Did the filter find the right genes?
+
+The number of the 20 true genes among the selected ones, averaged over the 15 folds (the selection step is the same for all three models):
+
+```{python sim-recovered}
+rec = sim_sum.loc["logistic", "true_found"].loc[[str(k) for k in ks[1:]]]
+pd.DataFrame({"genes kept": ks[1:], "true genes found (of 20)": rec.round(1).values,
+              "noise genes kept": (np.array(ks[1:]) - rec.values).round(1)}).set_index("genes kept")
+```
+
+```{python sim-recovered-st, include=FALSE}
+st["rec10"] = float(rec.loc["10"]); st["rec20"] = float(rec.loc["20"]); st["rec50"] = float(rec.loc["50"])
+```
+
+With $$k = 20$$ the filter finds `r r2(py$st$rec20, 1)` of the 20 true genes on average, and by $$k = 50$$ it has `r r2(py$st$rec50, 1)`. With $$k = 10$$ every gene kept is a true one, but it can only be half of them. This is the friendly case: independent noise and 20 genes of similar strength. On real data the signal is spread over many correlated genes, and we will see what that does to the list.
+
+### The common mistake: choosing the genes before cross-validation
+
+The pipeline above re-selects the genes inside each fold. The common shortcut is to rank the genes once on all samples, keep the top $$k$$, and then cross-validate the classifier on those columns. To see what that does we shuffle the labels, so that no gene has anything to do with the class and the true accuracy of any classifier is 0.5, and run both versions 20 times for several values of $$k$$.
+
+```{python leak-sim}
+def leaky_and_honest(X, y_perm, k, cv):
+    keep = SelectKBest(f_classif, k=k).fit(X, y_perm).get_support()      # uses every sample, test folds too
+    leaky = cross_val_score(make_pipe("logistic"), X[:, keep], y_perm, cv=cv, scoring="balanced_accuracy")
+    honest = cross_val_score(make_pipe("logistic", k), X, y_perm, cv=cv, scoring="balanced_accuracy")
+    return leaky.mean(), honest.mean()
+
+def run_leak_sim():
+    rows = []
+    for s in range(20):
+        y_perm = np.random.default_rng(s).permutation(y)
+        cv5 = StratifiedKFold(5, shuffle=True, random_state=s)
+        for k in [10, 20, 50, 100, 500]:
+            rows.append((s, k, *leaky_and_honest(X, y_perm, k, cv5)))
+    return pd.DataFrame(rows, columns=["shuffle", "k", "leaky", "honest"])
+
+leak_sim = cached("data/feature-selection-biomarker-ml_leak_sim.pkl", run_leak_sim)
+leak_sim.groupby("k")[["leaky", "honest"]].mean().round(3)
+```
+
+```{python leak-sim-st, include=FALSE}
+lk = leak_sim.groupby("k")[["leaky", "honest"]].mean()
+st["leak20"] = float(lk.loc[20, "leaky"]); st["leak100"] = float(lk.loc[100, "leaky"])
+st["leak500"] = float(lk.loc[500, "leaky"]); st["leak50"] = float(lk.loc[50, "leaky"])
+st["honest_min"] = float(lk["honest"].min()); st["honest_max"] = float(lk["honest"].max())
+```
+
+With labels that mean nothing, selecting 20 genes on all samples gives a cross-validated balanced accuracy of `r r2(py$st$leak20)`, 100 genes give `r r2(py$st$leak100)`, and 500 genes give `r r2(py$st$leak500)`. The pipeline that selects inside the folds stays between `r r2(py$st$honest_min)` and `r r2(py$st$honest_max)`, as it should. Fig 3 shows every shuffle. The leak grows with $$k$$ here because the logistic regression on the selected genes can combine more chance differences, each of which was chosen because it separates the held-out samples too. The [overfitting post](/posts/overfit-multiomics-signature) goes through this leak, and the permutation test that catches it, in more detail.
+
+{% capture text-capture %}
+```{python fig-leak-code, results="hide", collapse=TRUE}
+fig, ax = plt.subplots(figsize=(7, 4))
+ks_leak = sorted(leak_sim.k.unique())
+pos = np.arange(len(ks_leak))
+jit = np.random.default_rng(0).uniform(-0.12, 0.12, 20)
+for i, k in enumerate(ks_leak):
+    sub = leak_sim[leak_sim.k == k]
+    ax.scatter(pos[i] - 0.18 + jit, sub.leaky, s=12, color=OKABE[3], alpha=0.7,
+               label="selected on all samples, then CV" if i == 0 else None)
+    ax.scatter(pos[i] + 0.18 + jit, sub.honest, s=12, color=OKABE[1], alpha=0.7,
+               label="selected inside each fold (Pipeline)" if i == 0 else None)
+ax.axhline(0.5, color=OKABE[7], ls="--", lw=1)
+ax.set_xticks(pos, [str(k) for k in ks_leak])
+ax.set_xlabel("genes kept (top k by F)")
+ax.set_ylabel("balanced accuracy, shuffled labels")
+_ = ax.set_ylim(0.3, 1.02)
+ax.legend(frameon=False, fontsize=9, loc="upper left")
+fig.tight_layout()
+plt.close(fig)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-fig-leak" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python fig-leak-save, include=FALSE}
+save(fig, "leak-sim")
+```
+
+```{r fig-leak, echo=FALSE, results="asis"}
+fig("leak-sim", "fig 3: simulation with shuffled labels (truth: 0.5), 20 shuffles per k; orange, genes ranked on all samples before 5-fold CV; blue, ranking repeated inside each training fold")
+```
+
+#### The F statistic by hand
+
+What does the filter compute? For the gene that ranks first on one shuffled label vector, the F statistic from the formula in the Background, then scikit-learn's `f_classif`, then the squared t statistic from scipy:
+
+```{python f-by-hand}
+from scipy import stats
+y_perm = np.random.default_rng(0).permutation(y)
+F_sk, p_sk = f_classif(X, y_perm)
+j = int(np.argmax(F_sk))
+x = X[:, j]
+n, G = len(x), 2
+groups = [x[y_perm == c] for c in (0, 1)]
+between = sum(len(xg) * (xg.mean() - x.mean()) ** 2 for xg in groups) / (G - 1)
+within = sum(((xg - xg.mean()) ** 2).sum() for xg in groups) / (n - G)
+t = stats.ttest_ind(groups[1], groups[0]).statistic
+print(f"gene {j}: by hand F = {between / within:.4f}, f_classif F = {F_sk[j]:.4f}, t^2 = {t ** 2:.4f}, p = {p_sk[j]:.2g}")
+```
+
+The same computation for all 5,000 genes at once, compared with `f_classif`:
+
+```{python f-by-hand-all}
+means = np.array([X[y_perm == c].mean(0) for c in (0, 1)])
+counts = np.bincount(y_perm)
+between_all = (counts[:, None] * (means - X.mean(0)) ** 2).sum(0) / (G - 1)
+within_all = sum(((X[y_perm == c] - means[c]) ** 2).sum(0) for c in (0, 1)) / (n - G)
+np.allclose(between_all / within_all, F_sk)
+```
+
+```{python f-by-hand-st, include=FALSE}
+st["f_top"] = float(F_sk[j]); st["p_top"] = float(p_sk[j])
+st["p_bonf"] = float(min(1, p_sk[j] * X.shape[1]))
+```
+
+The best of 5,000 noise genes has F = `r r2(py$st$f_top, 1)` and a p-value of `r formatC(py$st$p_top, format = "g", digits = 2)`, which would look convincing on its own. After a Bonferroni correction for 5,000 tests it is `r r2(py$st$p_bonf, 2)`. A filter always returns $$k$$ genes; it never says that none of them are real.
+
+### A better approach
+
+#### Steps:
+
+##### 1. Put the selector inside a Pipeline
+
+Anything that looks at the labels (a filter, the lasso, RFE, tuning) has to be part of the object that `cross_val_score` refits in every fold. In scikit-learn that is a `Pipeline`:
+
+```{python step-pipeline}
+pipe = make_pipe("logistic", 20)
+print(pipe)
+cross_val_score(pipe, X, y, cv=StratifiedKFold(5, shuffle=True, random_state=1), scoring="balanced_accuracy").round(3)
+```
+
+Unsupervised steps that ignore the labels, like removing genes with low expression or low variance, can be done once beforehand without leaking class information.
+
+##### 2. Choose k with nested cross-validation
+
+The number of genes is a tuning parameter. Picking the $$k$$ with the best cross-validated accuracy from fig 1 and reporting that accuracy is a smaller version of the same leak, so the choice goes in an inner loop: `GridSearchCV` picks $$k$$ on the training part of each outer fold, and the outer fold scores the result.
+
+```{python step-nested}
+from sklearn.model_selection import GridSearchCV, cross_validate
+inner = StratifiedKFold(5, shuffle=True, random_state=2)
+search = GridSearchCV(make_pipe("logistic", 20), {"select__k": [10, 20, 50, 100, 500, 1000]},
+                      cv=inner, scoring="balanced_accuracy")
+nested = cached("data/feature-selection-biomarker-ml_nested.pkl",
+                lambda: cross_validate(search, X, y, cv=outer, scoring="balanced_accuracy", return_estimator=True))
+pd.DataFrame({"chosen k": [est.best_params_["select__k"] for est in nested["estimator"]],
+              "inner CV score": [est.best_score_ for est in nested["estimator"]],
+              "outer fold score": nested["test_score"]}).round(3)
+```
+
+```{python step-nested-st, include=FALSE}
+st["nested"] = float(nested["test_score"].mean())
+st["nested_inner"] = float(np.mean([est.best_score_ for est in nested["estimator"]]))
+```
+
+The outer folds average `r r2(py$st$nested)`; this is the number to report for "logistic regression with the number of genes chosen by CV". The inner scores of the winning $$k$$ average `r r2(py$st$nested_inner)`, about the same here; with weaker signal or more candidate values of $$k$$ the best inner score drifts up, because it is the best of several tries.
+
+##### 3. Check how stable the gene list is
+
+A biomarker is a gene list, so the list should not change much when the samples change. The Jaccard index of two lists $$A$$ and $$B$$ is $$\lvert A \cap B \rvert / \lvert A \cup B \rvert$$: 1 for identical lists, 0 for disjoint ones. Averaged over all pairs of the 15 training folds from the simulation:
+
+```{python step-stability}
+stab = {k: mean_jaccard(sim_res.query("model == 'logistic' and k == @k").sel) for k in ["10", "20", "50", "100"]}
+pd.Series(stab, name="mean Jaccard across folds").round(2)
+```
+
+```{python step-stability-st, include=FALSE}
+st["jac20"] = float(stab["20"])
+freq = pd.Series(np.concatenate(sim_res.query("model == 'logistic' and k == '20'").sel.values)).value_counts()
+st["n_always"] = int((freq == 15).sum()); st["n_ever"] = int(len(freq))
+st["true_always"] = int(np.isin(freq[freq == 15].index, true_genes).sum())
+```
+
+With $$k = 20$$ the lists agree with a Jaccard index of `r r2(py$st$jac20)`: `r py$st$n_always` genes were chosen in all 15 folds, `r if (py$st$true_always == py$st$n_always) 'all of them true genes' else paste(py$st$true_always, 'of them true genes')`, and `r py$st$n_ever` different genes were chosen at least once. With $$k = 10$$ the index is lower although every gene kept is a true one: ten of twenty equally good genes are picked almost at random. With $$k$$ of 50 or more the lists are mostly noise genes, which change from fold to fold. A low Jaccard index does not have to mean the genes are wrong, only that they are interchangeable; that distinction matters on real data.
+
+##### 4. Refit once on all samples for the final list
+
+Cross-validation estimates how well the *procedure* works; it does not produce one gene list. The list we report comes from running the whole procedure, including the choice of $$k$$, once on all samples:
+
+```{python step-final}
+final = search.fit(X, y)
+genes_final = selected_genes(final.best_estimator_, X.shape[1])
+print("chosen k:", final.best_params_["select__k"], " true genes in the list:", len(np.intersect1d(genes_final, true_genes)))
+genes_final[:25]
+```
+
+```{python step-final-st, include=FALSE}
+st["final_k"] = int(final.best_params_["select__k"]); st["final_true"] = int(len(np.intersect1d(genes_final, true_genes)))
+```
+
+On all 200 samples the search chose $$k$$ = `r py$st$final_k`, and `r py$st$final_true` of those genes are true ones. The accuracy to quote with this list is the nested CV estimate from step 2, not a score computed on the samples that chose it.
+
+### Does it hold on real data? Luminal A vs Luminal B in TCGA breast cancer
+
+Luminal A and Luminal B tumours are both oestrogen-receptor positive; Luminal B grows faster and has a worse prognosis, and telling them apart is the kind of task a gene panel is built for. The expression data are the TCGA breast cancer RNA-seq (RSEM) values from cBioPortal's `brca_tcga` study, 1,100 samples by 20,531 genes. The subtype labels are the PAM50 calls in the TCGA PanCanAtlas clinical table (study `brca_tcga_pan_can_atlas_2018`, column `SUBTYPE`), from the cBioPortal datahub on GitHub. We keep primary tumours (sample barcodes ending in `-01`), match them to the labels by the 12-character patient barcode, log2-transform, and drop genes with a mean log2 expression below 1. That last filter ignores the labels, so it can be done once on all samples.
+
+{% capture text-capture %}
+```{python real-load}
+import urllib.request
+DATAHUB = "https://media.githubusercontent.com/media/cBioPortal/datahub/"
+f_expr = "data/brca_tcga_data_mrna_seq_v2_rsem.txt"
+if not os.path.exists(f_expr):
+    urllib.request.urlretrieve(DATAHUB + "2277f47493eb9936ab1184912508d07c2118086a/public/brca_tcga/"
+                               "data_mrna_seq_v2_rsem.txt", f_expr)
+f_lab = "data/feature-selection-biomarker-ml_pam50.tsv"
+if not os.path.exists(f_lab):
+    pd.read_csv(DATAHUB + "5825baf55337d6fbdca092065b056d5acc625a11/public/brca_tcga_pan_can_atlas_2018/"
+                "data_clinical_patient.txt", sep="\t", comment="#",
+                usecols=["PATIENT_ID", "SUBTYPE"]).to_csv(f_lab, sep="\t", index=False)
+
+labels = pd.read_csv(f_lab, sep="\t").set_index("PATIENT_ID").SUBTYPE
+rsem = pd.read_csv(f_expr, sep="\t").dropna(subset=["Entrez_Gene_Id"]).drop_duplicates("Entrez_Gene_Id")
+rsem["Entrez_Gene_Id"] = rsem.Entrez_Gene_Id.astype(int)
+symbol = rsem.set_index("Entrez_Gene_Id").Hugo_Symbol
+keep = [s for s in rsem.columns[2:] if s[13:15] == "01" and labels.get(s[:12]) in ("BRCA_LumA", "BRCA_LumB")]
+expr = np.log2(rsem.set_index("Entrez_Gene_Id")[keep] + 1)
+expr = expr[expr.notna().all(axis=1) & (expr.mean(axis=1) >= 1)]
+Xr = expr.T.values                                     # samples x genes
+yr = np.array([labels[s[:12]] == "BRCA_LumB" for s in keep]).astype(int)
+gene_ids = expr.index.values
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-real-load" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python real-look}
+print(Xr.shape, " Luminal A:", (yr == 0).sum(), " Luminal B:", (yr == 1).sum())
+show = {"ESR1": 2099, "PGR": 5241, "BCL2": 596, "MKI67": 4288, "CCNB1": 891, "AURKA": 6790}   # symbol: Entrez ID
+cols = [list(gene_ids).index(e) for e in show.values()]
+pd.DataFrame([Xr[yr == c][:, cols].mean(0) for c in (0, 1)], index=["Luminal A mean", "Luminal B mean"],
+             columns=list(show)).round(2)
+```
+
+```{python real-look-st, include=FALSE}
+st["n_real"] = int(Xr.shape[0]); st["p_real"] = int(Xr.shape[1])
+st["n_lumA"] = int((yr == 0).sum()); st["n_lumB"] = int((yr == 1).sum())
+```
+
+That leaves `r big(py$st$n_real)` tumours (`r big(py$st$n_lumA)` Luminal A, `r big(py$st$n_lumB)` Luminal B) and `r big(py$st$p_real)` genes. The classes are unbalanced, which is why we score balanced accuracy and weight the classes in the logistic regression and the forest.
+
+For the biology check later we need the 50 PAM50 genes. They ship with the genefu R package (Gendoo et al. 2016) as an R data file, so this one chunk is R; Python reads the table through reticulate as `r.pam50_genes`. Matching is by Entrez ID, because the RSEM file uses older symbols for a few of them.
+
+```{r pam50-genes}
+f <- "data/feature-selection-biomarker-ml_genefu_pam50.rda"
+if (!file.exists(f)) download.file(paste0("https://raw.githubusercontent.com/bhklab/genefu/",
+  "76fc3ca34eee4b55a01219d37da95b7faddaf28f/data/pam50.rda"), f, mode = "wb")
+load(f)
+pam50_genes <- pam50$centroids.map[, c("probe", "EntrezGene.ID")]
+dim(pam50_genes)
+head(pam50_genes$probe, 12)
+```
+
+#### Five ways to choose the genes
+
+Each method below is one `Pipeline`, cross-validated with the same 5 folds:
+
+- **all genes**: L2 logistic regression, random forest and kNN on all `r big(py$st$p_real)` genes;
+- **F filter**: the top 50 genes by F, then each of the three models (50, to match the size of PAM50);
+- **L1 logistic**: the lasso, with its penalty tuned by an inner 3-fold CV (`LogisticRegressionCV`); the genes with non-zero weights are the list;
+- **RF importance**: a 500-tree forest on all genes, keep its 50 most important genes, then L2 logistic regression;
+- **RFE**: the top 1,000 genes by F first, to keep each refit small, then RFE with logistic regression removing 100 genes per round (`step=0.1` is 10% of the starting number) down to 50, then L2 logistic regression.
+
+{% capture text-capture %}
+```{python real-methods}
+from sklearn.feature_selection import SelectFromModel, RFE
+LR = MODELS["logistic"]
+RF = MODELS["random forest"]
+real_methods = {
+    ("all genes", "logistic"): lambda: make_pipe("logistic"),
+    ("all genes", "random forest"): lambda: make_pipe("random forest"),
+    ("all genes", "kNN"): lambda: make_pipe("kNN"),
+    ("F filter, top 50", "logistic"): lambda: make_pipe("logistic", 50),
+    ("F filter, top 50", "random forest"): lambda: make_pipe("random forest", 50),
+    ("F filter, top 50", "kNN"): lambda: make_pipe("kNN", 50),
+    ("L1 logistic", "logistic (L1)"): lambda: Pipeline([
+        ("scale", StandardScaler()),
+        ("model", LogisticRegressionCV(Cs=np.logspace(-3, 0, 8), penalty="l1", solver="liblinear", cv=3,
+                                       scoring="roc_auc", class_weight="balanced", random_state=1))]),
+    ("RF importance, top 50", "logistic"): lambda: Pipeline([
+        ("select", SelectFromModel(RF(), threshold=-np.inf, max_features=50)),
+        ("scale", StandardScaler()), ("model", LR())]),
+    ("RFE, 1,000 to 50", "logistic"): lambda: Pipeline([
+        ("prefilter", SelectKBest(f_classif, k=1000)), ("scale", StandardScaler()),
+        ("select", RFE(LR(), n_features_to_select=50, step=0.1)), ("model", LR())]),
+}
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-real-methods" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python real-run}
+cv_real = StratifiedKFold(5, shuffle=True, random_state=1)
+def run_real():
+    return pd.concat([evaluate(make, Xr, yr, cv_real).assign(method=m, model=mod)
+                      for (m, mod), make in real_methods.items()], ignore_index=True)
+
+real_res = cached("data/feature-selection-biomarker-ml_real_cv.pkl", run_real)
+real_sum = real_res.groupby(["method", "model"], sort=False).agg(
+    bal_acc=("bal_acc", "mean"), bal_acc_sd=("bal_acc", "std"), auc=("auc", "mean"), fit_s=("fit_s", "mean"),
+    predict_s=("predict_s", "mean"), genes=("genes", "mean"),
+    jaccard=("sel", lambda s: mean_jaccard(s) if len(s.iloc[0]) < Xr.shape[1] else np.nan))
+real_sum.round(3)
+```
+
+```{python real-run-st, include=FALSE}
+def rg(m, mod, col): return float(real_sum.loc[(m, mod), col])
+A, F50 = "all genes", "F filter, top 50"
+for mod, key in [("logistic", "lr"), ("random forest", "rf"), ("kNN", "knn")]:
+    st[f"r_{key}_all"] = rg(A, mod, "bal_acc"); st[f"r_{key}_f50"] = rg(F50, mod, "bal_acc")
+    st[f"r_{key}_all_auc"] = rg(A, mod, "auc"); st[f"r_{key}_f50_auc"] = rg(F50, mod, "auc")
+    st[f"r_{key}_fit_all"] = rg(A, mod, "fit_s"); st[f"r_{key}_fit_f50"] = rg(F50, mod, "fit_s")
+    st[f"r_{key}_fit_ratio"] = rg(A, mod, "fit_s") / rg(F50, mod, "fit_s")
+st["r_l1"] = rg("L1 logistic", "logistic (L1)", "bal_acc"); st["r_l1_auc"] = rg("L1 logistic", "logistic (L1)", "auc")
+st["r_l1_genes"] = rg("L1 logistic", "logistic (L1)", "genes"); st["r_l1_fit"] = rg("L1 logistic", "logistic (L1)", "fit_s")
+st["r_l1_jac"] = rg("L1 logistic", "logistic (L1)", "jaccard")
+st["r_rfi"] = rg("RF importance, top 50", "logistic", "bal_acc"); st["r_rfi_fit"] = rg("RF importance, top 50", "logistic", "fit_s")
+st["r_rfi_jac"] = rg("RF importance, top 50", "logistic", "jaccard")
+st["r_rfe"] = rg("RFE, 1,000 to 50", "logistic", "bal_acc"); st["r_rfe_fit"] = rg("RFE, 1,000 to 50", "logistic", "fit_s")
+st["r_rfe_jac"] = rg("RFE, 1,000 to 50", "logistic", "jaccard"); st["r_f50_jac"] = rg(F50, "logistic", "jaccard")
+st["r_rfe_auc"] = rg("RFE, 1,000 to 50", "logistic", "auc")
+```
+
+`bal_acc_sd` is the standard deviation of balanced accuracy across the 5 folds, so differences of one or two points between rows are within the noise. Fig 4 (right) puts all the rows on one plot. Three things stand out.
+
+With real labels, the 50-gene F filter does not make logistic regression or the forest better. Logistic regression drops from `r r2(py$st$r_lr_all)` on all genes to `r r2(py$st$r_lr_f50)` (AUC `r r2(py$st$r_lr_all_auc, 3)` to `r r2(py$st$r_lr_f50_auc, 3)`), the forest from `r r2(py$st$r_rf_all)` to `r r2(py$st$r_rf_f50)`. Only kNN gains, from `r r2(py$st$r_knn_all)` to `r r2(py$st$r_knn_f50)`, as in the simulation.
+
+The methods that choose genes jointly do as well as all genes or a little better: the lasso reaches `r r2(py$st$r_l1)` with `r r2(py$st$r_l1_genes, 0)` genes on average, and RFE `r r2(py$st$r_rfe)` with 50 (both AUC `r r2(py$st$r_l1_auc, 3)`). Picking the 50 most important genes of a forest and handing them to logistic regression gives `r r2(py$st$r_rfi)`, the same as all genes.
+
+The compute savings are real. Fitting on 50 instead of `r big(py$st$p_real)` genes made logistic regression `r r2(py$st$r_lr_fit_ratio, 1)` times faster (`r r2(py$st$r_lr_fit_all)` s to `r r2(py$st$r_lr_fit_f50, 3)` s, including the F test) and the forest `r r2(py$st$r_rf_fit_ratio, 1)` times faster (`r r2(py$st$r_rf_fit_all, 1)` s to `r r2(py$st$r_rf_fit_f50, 2)` s). But a selector has its own cost: RF importance needs a forest on all genes first, which makes it the slowest row (`r r2(py$st$r_rfi_fit, 1)` s), the lasso with its inner CV took `r r2(py$st$r_l1_fit, 1)` s, and RFE, working on the 1,000 genes the filter passed it, took `r r2(py$st$r_rfe_fit, 2)` s.
+
+#### More genes or fewer?
+
+How does the filter curve from fig 1 look on the tumours? The same F filter for a range of $$k$$, with logistic regression and kNN:
+
+```{python real-kcurve}
+def run_kcurve():
+    rows = []
+    for k in [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, "all"]:
+        for m in ["logistic", "kNN"]:
+            r = evaluate(lambda: make_pipe(m, k), Xr, yr, cv_real)
+            rows.append({"k": str(k), "model": m, "bal_acc": r.bal_acc.mean(), "auc": r.auc.mean(),
+                         "fit_s": r.fit_s.mean()})
+    return pd.DataFrame(rows)
+
+kcurve = cached("data/feature-selection-biomarker-ml_real_kcurve.pkl", run_kcurve)
+kc = kcurve.pivot(index="k", columns="model", values=["bal_acc", "auc"]).loc[kcurve.k.unique()]
+kc.columns = [f"{m} {c}" for c, m in kc.columns]
+kc.round(3)
+```
+
+```{python real-kcurve-st, include=FALSE}
+kb = kcurve[kcurve.model == "logistic"].set_index("k")
+st["kc_best_k"] = kb.bal_acc.idxmax(); st["kc_best"] = float(kb.bal_acc.max())
+st["kc_best_auc"] = float(kb.loc[st["kc_best_k"], "auc"])
+kn = kcurve[kcurve.model == "kNN"].set_index("k")
+st["kc_knn_best_k"] = kn.bal_acc.idxmax(); st["kc_knn_best"] = float(kn.bal_acc.max())
+```
+
+Fig 4 (left) shows the curve. The picture differs from the simulation, where the best $$k$$ was the true 20. On the tumours, logistic regression is no better with 10 to 100 genes than with 50, and is best with `r big(as.integer(py$st$kc_best_k))` genes (`r r2(py$st$kc_best)`, AUC `r r2(py$st$kc_best_auc, 3)`), a few points above all genes. kNN also peaks at `r big(as.integer(py$st$kc_knn_best_k))` genes (`r r2(py$st$kc_knn_best)`) and falls steeply after that. The Luminal A/B difference is spread over hundreds of genes, so a short list leaves information out, and a filter that removes the 16,000 least related genes still helps a little. Note that `r r2(py$st$kc_best)` is the best of ten values of $$k$$ on the same folds; to quote it we would need the nested CV of step 2.
+
+{% capture text-capture %}
+```{python fig-real-code, results="hide", collapse=TRUE}
+fig, axes = plt.subplots(1, 2, figsize=(10, 4.2))
+ax = axes[0]
+kk = [k for k in kcurve.k.unique() if k != "all"]
+for c, m in zip([OKABE[1], OKABE[3]], ["logistic", "kNN"]):
+    sub = kcurve[kcurve.model == m].set_index("k")
+    ax.plot([int(k) for k in kk], sub.loc[kk, "bal_acc"], "o-", color=c, label=m)
+    ax.axhline(sub.loc["all", "bal_acc"], color=c, ls="--", lw=1)
+ax.set_xscale("log"); ax.set_xlabel("genes kept (top k by F, inside each fold)")
+ax.set_ylabel("balanced accuracy, LumA vs LumB")
+ax.legend(frameon=False, fontsize=9, title=f"dashed: all {Xr.shape[1]:,} genes", title_fontsize=8)
+ax = axes[1]
+colors = {"logistic": OKABE[1], "random forest": OKABE[2], "kNN": OKABE[3], "logistic (L1)": OKABE[4]}
+markers = {"all genes": "s", "F filter, top 50": "o", "L1 logistic": "D", "RF importance, top 50": "^",
+           "RFE, 1,000 to 50": "v"}
+for (m, mod), row in real_sum.iterrows():
+    ax.scatter(row.fit_s, row.bal_acc, s=55, color=colors[mod], marker=markers[m], edgecolor="black", lw=0.4)
+for m, mk in markers.items():
+    ax.scatter([], [], marker=mk, color="white", edgecolor="black", label=m)
+for mod, c in colors.items():
+    ax.scatter([], [], marker="s", color=c, label=mod)
+ax.set_xscale("log"); ax.set_xlabel("fit time per fold (s, log scale, one core)")
+ax.set_ylabel("balanced accuracy, LumA vs LumB")
+ax.legend(frameon=False, fontsize=7, loc="lower right", ncol=2)
+fig.tight_layout()
+plt.close(fig)
+```
+{% endcapture %}
+{% include widgets/toggle-field-code.html toggle-name="toggle-fig-real" button-text="See code for details" toggle-text=text-capture footer="done!" %}
+
+```{python fig-real-save, include=FALSE}
+save(fig, "real-accuracy-time")
+```
+
+```{r fig-real, echo=FALSE, results="asis"}
+fig("real-accuracy-time", "fig 4: TCGA Luminal A vs B; left, balanced accuracy against genes kept by the F filter (dashed: all genes); right, accuracy against fit time per fold for every method and model")
+```
+
+#### Are the gene lists stable, and do they look like PAM50?
+
+The final list of each method comes from one fit on all `r big(py$st$n_real)` tumours (step 4). PAM50 genes that pass the expression filter, and how many of each list are PAM50 genes:
+
+```{python real-final}
+selectors = {"F filter, top 50": ("F filter, top 50", "logistic"), "L1 logistic": ("L1 logistic", "logistic (L1)"),
+             "RF importance, top 50": ("RF importance, top 50", "logistic"),
+             "RFE, 1,000 to 50": ("RFE, 1,000 to 50", "logistic")}
+def run_final():
+    return {name: gene_ids[selected_genes(real_methods[key]().fit(Xr, yr), Xr.shape[1])]
+            for name, key in selectors.items()}
+
+final_lists = cached("data/feature-selection-biomarker-ml_real_final.pkl", run_final)
+pam50 = r.pam50_genes
+pam50_ids = set(pam50["EntrezGene.ID"].astype(int)) & set(gene_ids)
+pam50_symbol = dict(zip(pam50["EntrezGene.ID"].astype(int), pam50["probe"]))
+print("PAM50 genes in the filtered data:", len(pam50_ids), "of 50")
+overlap = pd.DataFrame({name: {"genes": len(ids), "PAM50 genes": len(pam50_ids & set(ids)),
+                               "expected by chance": round(len(ids) * len(pam50_ids) / Xr.shape[1], 2),
+                               "fold-to-fold Jaccard": round(real_sum.loc[selectors[name], "jaccard"], 2)}
+                        for name, ids in final_lists.items()}).T
+overlap
+```
+
+```{python real-final-show}
+for name, ids in final_lists.items():
+    print(f"{name}: " + ", ".join(sorted(pam50_symbol[i] for i in pam50_ids & set(ids))))
+F_all = f_classif(Xr, yr)[0]
+top15 = gene_ids[np.argsort(-F_all)[:15]]
+print("\nhighest F on all tumours:", ", ".join(symbol[top15].values))
+```
+
+```{python real-final-st, include=FALSE}
+st["pam50_present"] = len(pam50_ids)
+st["f_top"] = ", ".join(symbol[top15[:5]].values)
+for name, key in [("F filter, top 50", "f50"), ("L1 logistic", "l1"), ("RF importance, top 50", "rfi"),
+                  ("RFE, 1,000 to 50", "rfe")]:
+    st[f"pam_{key}"] = int(overlap.loc[name, "PAM50 genes"]); st[f"n_{key}"] = int(overlap.loc[name, "genes"])
+allsets = {name: set(ids) for name, ids in final_lists.items()}
+st["f_rfe_shared"] = len(allsets["F filter, top 50"] & allsets["RFE, 1,000 to 50"])
+st["f_l1_shared"] = len(allsets["F filter, top 50"] & allsets["L1 logistic"])
+```
+
+Why does the 50-gene filter lose to RFE, which also keeps 50 genes, and to the lasso? The genes with the highest F are `r py$st$f_top` and more of the same: cell-cycle genes, which is expected, because Luminal B tumours proliferate faster. But the F filter judges each gene alone, so it keeps 50 versions of the same proliferation signal. A quick check is the average absolute correlation between the genes in each list, against 50 random genes:
+
+```{python real-redundancy}
+def mean_abs_corr(ids):
+    c = np.corrcoef(Xr[:, np.isin(gene_ids, ids)], rowvar=False)
+    return np.abs(c[np.triu_indices_from(c, 1)]).mean()
+random50 = np.random.default_rng(1).choice(gene_ids, 50, replace=False)
+pd.Series({**{name: mean_abs_corr(ids) for name, ids in final_lists.items()}, "50 random genes": mean_abs_corr(random50)},
+          name="mean |r| within the list").round(2)
+```
+
+```{python real-redundancy-st, include=FALSE}
+st["corr_f"] = mean_abs_corr(final_lists["F filter, top 50"]); st["corr_rfe"] = mean_abs_corr(final_lists["RFE, 1,000 to 50"])
+st["corr_l1"] = mean_abs_corr(final_lists["L1 logistic"])
+st["corr_rfi"] = mean_abs_corr(final_lists["RF importance, top 50"]); st["corr_rand"] = mean_abs_corr(random50)
+```
+
+The genes of the F list are correlated at `r r2(py$st$corr_f)` on average, and the RF importance list, which also ranks genes one at a time, at `r r2(py$st$corr_rfi)`. The RFE list is at `r r2(py$st$corr_rfe)` and the lasso list at `r r2(py$st$corr_l1)`, close to random genes (`r r2(py$st$corr_rand)`). Methods that fit the genes jointly drop a gene when another one already carries its information, so their lists cover more than one signal. The PAM50 genes in the lasso list above show it: cell-cycle genes (CEP55, KNTC2, MYBL2, UBE2C) next to oestrogen-response genes (BCL2, PGR, MAPT).
+
+The price is stability. The F list is the most stable (fold-to-fold Jaccard `r r2(py$st$r_f50_jac)`), RF importance is in between (`r r2(py$st$r_rfi_jac)`), and the two most accurate methods are the least stable: the lasso `r r2(py$st$r_l1_jac)` and RFE `r r2(py$st$r_rfe_jac)`. When dozens of correlated genes carry the same information, which one a multivariate method keeps depends on a few samples. Ein-Dor et al. (2005) showed the same for breast cancer outcome signatures: many different gene lists predict equally well. So an unstable list does not have to be a wrong list, but it does mean that no single gene in it should be read as "the" marker.
+
+Each list contains between `r py$st$pam_rfe` and `r py$st$pam_l1` PAM50 genes, where a random list of the same size would contain well under one. That looks like a biology check, but it is partly circular: the PAM50 labels we are predicting were assigned by correlating each tumour's expression of those same 50 genes with the subtype centroids. Any classifier of these labels is pulled towards the PAM50 genes and the genes correlated with them. The overlap says the methods found the signal that defined the labels; it is not independent evidence that the genes are the biology of Luminal B.
+
+#### The leak on real data
+
+Last, the shuffled-label check on the tumours: 10 shuffles, top 50 genes by F, logistic regression, selected on all samples before CV or inside the folds. And for comparison the leaky version with the real labels.
+
+```{python real-leak}
+def run_real_leak():
+    rows = []
+    for s in range(10):
+        y_perm = np.random.default_rng(s).permutation(yr)
+        rows.append((s, *leaky_and_honest(Xr, y_perm, 50, StratifiedKFold(5, shuffle=True, random_state=s))))
+    keep50 = SelectKBest(f_classif, k=50).fit(Xr, yr).get_support()
+    real_leaky = evaluate(lambda: make_pipe("logistic"), Xr[:, keep50], yr, cv_real)
+    return pd.DataFrame(rows, columns=["shuffle", "leaky", "honest"]), real_leaky
+
+leak_real, real_leaky = cached("data/feature-selection-biomarker-ml_real_leak.pkl", run_real_leak)
+print(leak_real[["leaky", "honest"]].agg(["mean", "min", "max"]).round(3))
+print("\nreal labels, top 50 chosen on all samples: balanced accuracy",
+      round(real_leaky.bal_acc.mean(), 3), " AUC", round(real_leaky.auc.mean(), 3))
+```
+
+```{python real-leak-st, include=FALSE}
+st["rl_leaky"] = float(leak_real.leaky.mean()); st["rl_honest"] = float(leak_real.honest.mean())
+st["rl_real_leaky"] = float(real_leaky.bal_acc.mean()); st["rl_real_leaky_auc"] = float(real_leaky.auc.mean())
+```
+
+With shuffled labels, selecting the 50 genes on all tumours gives `r r2(py$st$rl_leaky)` on average, and selecting inside the folds `r r2(py$st$rl_honest)`. The leak is smaller than in the simulation (where 50 genes gave `r r2(py$st$leak50)`) because with `r big(py$st$n_real)` samples the chance differences between groups are smaller, but it is still well above the 0.5 that shuffled labels deserve. With the real labels the leaky version gives `r r2(py$st$rl_real_leaky)`, about the same as the honest `r r2(py$st$r_lr_f50)`: the leak is invisible when the signal is strong, and large when the signal is weak, which is exactly when we rely on the number.
+
+### Conclusion
+
+Feature selection always made the models cheaper, and it made them better only some of the time. In the simulation, where 20 of 5,000 genes carried the signal, the top 20 genes by F lifted kNN from `r r2(py$st$knn_all)` to `r r2(py$st$knn_20)` balanced accuracy, logistic regression from `r r2(py$st$lr_all)` to `r r2(py$st$lr_20)` (a tuned ridge penalty did not close the gap) and the random forest from `r r2(py$st$rf_all)` to `r r2(py$st$rf_20)`. On Luminal A versus B, where the difference is spread over hundreds of correlated genes, a 50-gene filter cost logistic regression `r r2(100 * (py$st$r_lr_all - py$st$r_lr_f50), 0)` points of balanced accuracy and the forest `r r2(100 * (py$st$r_rf_all - py$st$r_rf_f50), 0)`, the lasso and RFE gained `r r2(100 * (py$st$r_l1 - py$st$r_lr_all), 0)` and `r r2(100 * (py$st$r_rfe - py$st$r_lr_all), 0)` points over logistic regression on all genes, and only kNN gained a lot. The cost fell every time it mattered: on the tumours, 50 genes fitted `r r2(py$st$r_lr_fit_ratio, 0)` times faster for logistic regression and `r r2(py$st$r_rf_fit_ratio, 0)` times for the forest, and left 50 genes instead of `r big(py$st$p_real)` to measure. The numbers are honest only when the selection runs inside the cross-validation: selecting on all samples first turned shuffled labels into `r r2(py$st$leak100)` balanced accuracy with 100 genes in the simulation and `r r2(py$st$rl_leaky)` on the tumours. On Monday: put the selector in a `Pipeline`, choose $$k$$ by nested CV, report the fold-to-fold Jaccard index next to the accuracy, prefer a multivariate selector when the top of a univariate list is one pathway repeated, and do not expect a short list to beat a well-regularized model on all genes by much. The table summarises the TCGA comparison (5-fold CV, one core, Apple M2 Max laptop; the fit times will differ on other machines, the ratios less so). The last row is the leaky shortcut with the real labels; its accuracy looks fine here only because the signal is strong, and its fit time is left out because the selection happened outside the folds.
+
+```{python summary-build, include=FALSE}
+tab = real_sum.reset_index()
+tab = pd.concat([tab, pd.DataFrame([{"method": "F filter on all samples, then CV", "model": "logistic",
+                                     "bal_acc": real_leaky.bal_acc.mean(), "auc": real_leaky.auc.mean(),
+                                     "fit_s": np.nan, "genes": 50, "jaccard": np.nan}])],
+                ignore_index=True)
+real_sum_table = pd.DataFrame({
+    "Method": tab.method, "Model": tab.model,
+    "Balanced accuracy": tab.bal_acc.map("{:.3f}".format), "AUC": tab.auc.map("{:.3f}".format),
+    "Fit time (s)": tab.fit_s.map(lambda v: "-" if np.isnan(v) else (f"{v:.2f}" if v >= 0.1 else f"{v:.3f}")),
+    "Genes kept": tab.genes.map(lambda v: f"{v:,.0f}"),
+    "Stability (Jaccard)": tab.jaccard.map(lambda v: "-" if np.isnan(v) else f"{v:.2f}"),
+    "Leakage-safe": ["no" if m.endswith("then CV") else "yes" for m in tab.method]})
+```
+
+```{r summary-table, echo=FALSE, results="asis"}
+s <- py$real_sum_table
+knitr::kable(s, format = "pipe", align = c("l", "l", rep("r", 5), "l"))
+```
+
+### References:
+
+- Guyon I, Weston J, Barnhill S, Vapnik V. 2002. Gene selection for cancer classification using support vector machines. Machine Learning 46:389–422. <https://doi.org/10.1023/A:1012487302797>
+- Tibshirani R. 1996. Regression shrinkage and selection via the lasso. Journal of the Royal Statistical Society B 58:267–288. <https://doi.org/10.1111/j.2517-6161.1996.tb02080.x>
+- Zou H, Hastie T. 2005. Regularization and variable selection via the elastic net. Journal of the Royal Statistical Society B 67:301–320. <https://doi.org/10.1111/j.1467-9868.2005.00503.x>
+- Breiman L. 2001. Random forests. Machine Learning 45:5–32. <https://doi.org/10.1023/A:1010933404324>
+- Saeys Y, Inza I, Larrañaga P. 2007. A review of feature selection techniques in bioinformatics. Bioinformatics 23:2507–2517. <https://doi.org/10.1093/bioinformatics/btm344>
+- Ambroise C, McLachlan GJ. 2002. Selection bias in gene extraction on the basis of microarray gene-expression data. PNAS 99:6562–6566. <https://doi.org/10.1073/pnas.102102699>
+- Ein-Dor L, Kela I, Getz G, Givol D, Domany E. 2005. Outcome signature genes in breast cancer: is there a unique set? Bioinformatics 21:171–178. <https://doi.org/10.1093/bioinformatics/bth469>
+- Kalousis A, Prados J, Hilario M. 2007. Stability of feature selection algorithms: a study on high-dimensional spaces. Knowledge and Information Systems 12:95–116. <https://doi.org/10.1007/s10115-006-0040-8>
+- Parker JS, Mullins M, Cheang MCU, et al. 2009. Supervised risk predictor of breast cancer based on intrinsic subtypes. Journal of Clinical Oncology 27:1160–1167. <https://doi.org/10.1200/JCO.2008.18.8370>
+- Cancer Genome Atlas Network. 2012. Comprehensive molecular portraits of human breast tumours. Nature 490:61–70. <https://doi.org/10.1038/nature11412>
+- Hoadley KA, Yau C, Hinoue T, et al. 2018. Cell-of-origin patterns dominate the molecular classification of 10,000 tumors from 33 types of cancer. Cell 173:291–304. <https://doi.org/10.1016/j.cell.2018.03.022>
+- Cerami E, Gao J, Dogrusoz U, et al. 2012. The cBio cancer genomics portal. Cancer Discovery 2:401–404. <https://doi.org/10.1158/2159-8290.CD-12-0095>
+- Gendoo DMA, Ratanasirigulchai N, Schröder MS, et al. 2016. Genefu: an R/Bioconductor package for computation of gene expression-based signatures in breast cancer. Bioinformatics 32:1097–1099. <https://doi.org/10.1093/bioinformatics/btv693>
+- Pedregosa F, Varoquaux G, Gramfort A, et al. 2011. Scikit-learn: machine learning in Python. Journal of Machine Learning Research 12:2825–2830. <https://www.jmlr.org/papers/v12/pedregosa11a.html>
