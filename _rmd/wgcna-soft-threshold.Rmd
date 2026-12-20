@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "wgcna", "co-expression", "networks", "rna-seq", "r"]
 img: ":wgcna-soft-threshold/power-grid-fig-1.png"
-date: 2023-12-13 09:00:00 -0600
-meta_modify_date: 2023-12-13 09:00:00 -0600
+date: 2026-12-20 09:09:00 -0600
+meta_modify_date: 2026-12-20 09:09:00 -0600
 meta_description: "What raising correlations to a power does, why the scale-free fit can pass on pure noise, and how sample size, input and resampling decide whether WGCNA modules are real."
 output: md_document
 ---

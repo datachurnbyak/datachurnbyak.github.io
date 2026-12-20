@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "microbiome", "metabolomics", "compositional data", "correlation", "r"]
 img: ":compositional-microbiome-metabolome/metab-hits-1.png"
-date: 2023-09-25 09:00:00 -0600
-meta_modify_date: 2023-09-25 09:00:00 -0600
+date: 2026-12-20 09:08:00 -0600
+meta_modify_date: 2026-12-20 09:08:00 -0600
 meta_description: "Relative abundances sum to one, so independent taxa look correlated with each other and with metabolites. A simulation with known truth, log-ratios, and a test on the Franzosa 2019 IBD data."
 ---
 

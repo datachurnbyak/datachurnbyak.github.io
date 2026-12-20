@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "proteomics", "rna-seq", "measurement error", "correlation", "r"]
 img: ":mrna-protein-correlation-noise/real-corrected-1.png"
-date: 2024-05-09 09:00:00 -0600
-meta_modify_date: 2024-05-09 09:00:00 -0600
+date: 2026-12-20 09:11:00 -0600
+meta_modify_date: 2026-12-20 09:11:00 -0600
 meta_description: "Measurement error pulls every correlation towards zero. Spearman's correction for attenuation, checked by simulation, and applied to breast tumours measured twice at the RNA and twice at the protein level."
 ---
 

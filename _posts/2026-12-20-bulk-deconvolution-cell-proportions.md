@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["deconvolution", "cell-type proportions", "rna-seq", "microarray", "limma", "r"]
 img: ":bulk-deconvolution-cell-proportions/de-sim-volcano-1.png"
-date: 2024-07-17 09:00:00 -0600
-meta_modify_date: 2024-07-17 09:00:00 -0600
+date: 2026-12-20 09:12:00 -0600
+meta_modify_date: 2026-12-20 09:12:00 -0600
 meta_description: "A bulk sample is a mix of cells. Non-negative least squares by hand, why the fit must be on the linear scale, what a missing cell type does, and DE genes that are only a change in cell mix."
 ---
 

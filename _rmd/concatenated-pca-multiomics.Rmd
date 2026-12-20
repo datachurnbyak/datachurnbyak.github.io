@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "PCA", "data integration", "r"]
 img: ":concatenated-pca-multiomics/block-contrib-1.png"
-date: 2022-08-03 09:00:00 -0600
-meta_modify_date: 2022-08-03 09:00:00 -0600
+date: 2026-12-20 09:03:00 -0600
+meta_modify_date: 2026-12-20 09:03:00 -0600
 meta_description: "Why pasting RNA, protein and metabolite matrices side by side lets the largest block decide your PCA, and how block scaling fixes it."
 output: md_document
 ---

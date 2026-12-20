@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "metabolomics", "quality control", "batch effect", "LOESS", "r"]
 img: ":metabolomics-signal-drift-qc-correction/span-curves-1.png"
-date: 2022-09-10 09:00:00 -0600
-meta_modify_date: 2022-09-10 09:00:00 -0600
+date: 2026-12-20 09:04:00 -0600
+meta_modify_date: 2026-12-20 09:04:00 -0600
 meta_description: "QC-based LOESS drift correction for metabolomics, written by hand, and why QC RSD on the fitted QCs rewards overfitting."
 output: md_document
 ---

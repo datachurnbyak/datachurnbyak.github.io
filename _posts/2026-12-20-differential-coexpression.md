@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "co-expression", "correlation", "rna-seq", "power", "r"]
 img: ":differential-coexpression/power-fig-1.png"
-date: 2025-02-17 09:00:00 -0600
-meta_modify_date: 2025-02-17 09:00:00 -0600
+date: 2026-12-20 09:14:00 -0600
+meta_modify_date: 2026-12-20 09:14:00 -0600
 meta_description: "Two genes can be tightly coupled in one condition and unrelated in another with no change in their means. Fisher's z test by hand, the sample sizes it needs, three ways to fake it, and ER-positive versus ER-negative breast tumours."
 ---
 

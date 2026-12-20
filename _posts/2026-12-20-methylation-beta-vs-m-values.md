@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["methylation", "450k", "limma", "minfi", "statistics", "r"]
 img: ":methylation-beta-vs-m-values/fpr-sim-fig-1.png"
-date: 2023-06-14 09:00:00 -0600
-meta_modify_date: 2023-06-14 09:00:00 -0600
+date: 2026-12-20 09:07:00 -0600
+meta_modify_date: 2026-12-20 09:07:00 -0600
 meta_description: "Beta values are easy to read but squeezed near 0 and 1. A simulation with known truth and two public 450k data sets show where limma on beta goes wrong, and why the advice is test on M, report delta-beta."
 ---
 

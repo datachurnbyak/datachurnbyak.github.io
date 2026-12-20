@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["rna-seq", "experimental design", "interaction", "limma", "DESeq2", "r"]
 img: ":interaction-terms-difference-of-differences/calls-scatter-1.png"
-date: 2021-10-06 09:00:00 -0600
-meta_modify_date: 2021-10-06 09:00:00 -0600
+date: 2026-12-20 09:02:00 -0600
+meta_modify_date: 2026-12-20 09:02:00 -0600
 meta_description: "Significant in one genotype but not the other is not a genotype-specific response. Build the design matrix by hand and test the interaction in limma and DESeq2."
 ---
 

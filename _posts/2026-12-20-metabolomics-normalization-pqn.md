@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "metabolomics", "normalization", "pqn", "urine", "r"]
 img: ":metabolomics-normalization-pqn/sim-fc-1.png"
-date: 2026-03-18 09:00:00 -0600
-meta_modify_date: 2026-03-18 09:00:00 -0600
+date: 2026-12-20 09:17:00 -0600
+meta_modify_date: 2026-12-20 09:17:00 -0600
 meta_description: "Total-ion normalization invents changes when a few abundant metabolites truly change. PQN by hand, against median, internal standard and creatinine, scored on known dilutions."
 ---
 

@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["rna-seq", "differential expression", "false discovery rate", "DESeq2", "edgeR", "r"]
 img: ":padj-na-independent-filtering/lfc-filter-fig-1.png"
-date: 2022-12-07 09:00:00 -0600
-meta_modify_date: 2022-12-07 09:00:00 -0600
+date: 2026-12-20 09:05:00 -0600
+meta_modify_date: 2026-12-20 09:05:00 -0600
 meta_description: "Where the NAs and the 1s in a DESeq2 or edgeR results table come from, why filtering on mean count is safe and filtering on fold change is not, and how to read a p-value histogram."
 output: md_document
 ---

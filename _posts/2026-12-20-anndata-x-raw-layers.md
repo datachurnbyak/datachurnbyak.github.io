@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Python"
 tags: ["python", "scanpy", "anndata", "single-cell"]
 img: ":anndata-x-raw-layers/lfc-truth.png"
-date: 2026-07-15 09:00:00 -0600
-meta_modify_date: 2026-07-15 09:00:00 -0600
+date: 2026-12-20 09:18:00 -0600
+meta_modify_date: 2026-12-20 09:18:00 -0600
 meta_description: "scanpy changes adata.X in place, and .raw is not always the copy you think. A simulation with known DE genes shows which fold changes, gene lists and HVGs break; PBMC 3k confirms it."
 ---
 

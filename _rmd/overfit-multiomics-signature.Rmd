@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "machine learning", "cross-validation", "feature selection", "biomarkers", "r"]
 img: ":overfit-multiomics-signature/cv-hist-1.png"
-date: 2024-10-11 09:00:00 -0600
-meta_modify_date: 2024-10-11 09:00:00 -0600
+date: 2026-12-20 09:13:00 -0600
+meta_modify_date: 2026-12-20 09:13:00 -0600
 meta_description: "Random numbers with random labels give a perfect multi-omics signature and near-perfect cross-validation when features are selected before the folds. The leak, nested cross-validation and permutation tests, on simulated noise and TCGA breast cancer."
 output: md_document
 ---

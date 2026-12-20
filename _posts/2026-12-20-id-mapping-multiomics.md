@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "annotation", "gene-ids", "metabolomics", "enrichment", "r"]
 img: ":id-mapping-multiomics/funnel-fig-1.png"
-date: 2025-11-08 09:00:00 -0600
-meta_modify_date: 2025-11-08 09:00:00 -0600
+date: 2026-12-20 09:16:00 -0600
+meta_modify_date: 2026-12-20 09:16:00 -0600
 meta_description: "Every multi-omics integration starts by mapping identifiers between layers. Gene symbols age, aliases collide, metabolites go unnamed and duplicates inflate pathway tests. A step-by-step count of what survives, on TCGA, CPTAC and IBD stool data."
 ---
 

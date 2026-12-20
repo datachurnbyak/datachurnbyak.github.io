@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["single-cell", "rna-seq", "clustering", "differential expression", "count splitting", "r"]
 img: ":clustering-resolution-double-dipping/pval-hist-1.png"
-date: 2025-06-11 09:00:00 -0600
-meta_modify_date: 2025-06-11 09:00:00 -0600
+date: 2026-12-20 09:15:00 -0600
+meta_modify_date: 2026-12-20 09:15:00 -0600
 meta_description: "Louvain finds clusters in cells of one type, and Wilcoxon then finds hundreds of markers. How to pick a resolution, and how count splitting gives honest marker p-values."
 ---
 

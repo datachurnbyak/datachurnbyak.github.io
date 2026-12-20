@@ -6,8 +6,8 @@ author: "Amrit Koirala"
 category: "Tools & workflows"
 tags: ["claude code", "multi agent", "token optimization", "orchestration"]
 #img: ":<slug>/<file>.png"   # thumbnail; none found in the note
-date: 2026-11-30 09:00:00 -0600
-meta_modify_date: 2026-11-30 09:00:00 -0600
+date: 2026-12-20 09:19:00 -0600
+meta_modify_date: 2026-12-20 09:19:00 -0600
 meta_description: "Where the tokens went when about 20 parallel Claude Code agents built a book, and ten rules for running the next batch cheaper."
 ---
 

@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["rna-seq", "normalization", "edgeR", "DESeq2", "spike-ins", "r"]
 img: ":rnaseq-normalization-cpm-tpm-tmm/ma-sim-1.png"
-date: 2020-12-09 09:00:00 -0600
-meta_modify_date: 2020-12-09 09:00:00 -0600
+date: 2026-12-20 09:01:00 -0600
+meta_modify_date: 2026-12-20 09:01:00 -0600
 meta_description: "Twenty genes go up and CPM says thousands went down. CPM, TPM, TMM and DESeq2 size factors by hand, and a check on the SEQC mixtures where the truth is known."
 output: md_document
 ---

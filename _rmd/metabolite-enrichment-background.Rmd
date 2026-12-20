@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Bioinformatics"
 tags: ["multi-omics", "metabolomics", "pathway analysis", "enrichment", "r"]
 img: ":metabolite-enrichment-background/null-hist-1.png"
-date: 2023-03-19 09:00:00 -0600
-meta_modify_date: 2023-03-19 09:00:00 -0600
+date: 2026-12-20 09:06:00 -0600
+meta_modify_date: 2026-12-20 09:06:00 -0600
 meta_description: "Over-representation analysis of metabolites against the whole KEGG database finds pathways in random lists. A worked hypergeometric test, a null simulation and a real colorectal cancer dataset."
 output: md_document
 ---

@@ -5,8 +5,8 @@ author: "Amrit Koirala"
 category: "Statistics"
 tags: ["survival", "kaplan-meier", "cox", "log-rank", "tcga", "r"]
 img: ":survival-analysis-r-cutpoint/null-scan-fig-1.png"
-date: 2020-08-19 09:00:00 -0600
-meta_modify_date: 2020-08-19 09:00:00 -0600
+date: 2026-12-20 09:00:00 -0600
+meta_modify_date: 2026-12-20 09:00:00 -0600
 meta_description: "Why censored patients cannot be dropped or counted as deaths, Kaplan-Meier, log-rank and Cox built by hand in R, and how the 'best cutpoint' for a gene turns noise into a survival signal."
 output: md_document
 ---
