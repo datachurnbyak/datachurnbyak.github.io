@@ -176,8 +176,9 @@ side_and_top_nav_buttons:
     icon: "fa fa-home"
   - post-list:
     icon: "fa fa-pencil-square-o"
-  - archives:
-    icon: "fa fa-archive"
+  # archive page removed from the menu (tabs/archive.md is unpublished)
+  #- archives:
+  #  icon: "fa fa-archive"
   - projects:
     icon: "fa fa-book"
   # links page (now "Resources") is linked from the footer instead of the side menu
